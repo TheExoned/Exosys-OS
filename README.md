@@ -2,21 +2,21 @@
 
 ![Target Hardware](https://img.shields.io/badge/Target%20Device-LilyGo%20T--Watch%20Ultra%20(ESP32--S3)-FF005C?style=for-the-badge&logo=espressif)
 ![Platform](https://img.shields.io/badge/SoC-ESP32--S3%20Dual--Core%20240MHz-00E5FF?style=for-the-badge)
-![Memory](https://img.shields.io/badge/Memory-8MB%20QSPI%20PSRAM%20%7C%2016MB%20Flash-00FF41?style=for-the-badge)
+![Memory](https://img.shields.io/badge/Memory-8MB%20Quad%20PSRAM%20(4MB%20Net)%20%7C%2016MB%20Flash-00FF41?style=for-the-badge)
 ![Kernel](https://img.shields.io/badge/Kernel-FreeRTOS%20SMP%20%7C%20LVGL%209-FFB300?style=for-the-badge)
 ![Simulator](https://img.shields.io/badge/Desktop%20Sim-Native%20SDL2%20(pc__sim)-9D00FF?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-GNU%20AGPLv3%20%2F%20Commercial-FF003C?style=for-the-badge)
 
 > [!IMPORTANT]
 > **HARDWARE TARGET NOTICE (READ BEFORE FLASHING):**  
-> This master repository (**Exosys-OS**) is a full-stack firmware **strictly pin-mapped and tuned for the LilyGo T-Watch Ultra (ESP32-S3)**. It directly drives its onboard peripherals at the register/bus level: 410x502 QSPI AMOLED CO5300 display, U-Blox MIA-M10Q GNSS, Bosch BMI270 6-DoF IMU, AXP2101 PMU, PCF85063A RTC, DRV2605L Haptic Driver, SX1262 LoRa transceiver, and 8 MB QSPI PSRAM.  
+> This master repository (**Exosys-OS**) is a full-stack firmware **strictly pin-mapped and tuned for the LilyGo T-Watch Ultra (ESP32-S3)**. It directly drives its onboard peripherals at the register/bus level: 410x502 QSPI AMOLED CO5300 display, U-Blox MIA-M10Q GNSS, Bosch BMI270 6-DoF IMU, AXP2101 PMU, PCF85063A RTC, DRV2605L Haptic Driver, SX1262 LoRa transceiver, and **8 MB Quad PSRAM (4-bit bus, 4 MB net usable runtime space)**.  
 > * **Do NOT flash `env:twatch_ultra` onto generic ESP32 boards or Cheap Yellow Displays (CYD) without rewriting the HAL.**  
-> * Want to run or audit the OS without owning the watch? Build and run the included **`env:pc_sim`** native SDL2 desktop simulator (Section 6.4).  
+> * Want to run or audit the OS without owning the watch? Build and run the included **`env:pc_sim`** native SDL2 desktop simulator (Section 6.5).  
 > * Looking for standalone, hardware-agnostic versions of **`.EXND` Video Engine**, **CartoEngine**, or **Remote Touch Link** for generic ESP32/STM32 targets? Check the satellite repositories in [@TheExoned](https://github.com/TheExoned).
 
 **Exosys OS** is a deterministic, bare-metal Real-Time Operating System and distributed pre-compilation ecosystem engineered to push dual-core microcontrollers (ESP32-S3) beyond conventional embedded limits.
 
-Autonomous wearables capable of multi-constellation GNSS telemetry, offline raster topological mapping, heuristic A* road pathfinding over tens of thousands of nodes, 60 FPS GPU-less motion physics, differential video playback, and real-time IMU instrumentation normally require ARM Cortex-A Application Processors (MPUs) with MMUs and dedicated GPUs drawing **> 1,500 mW**. Exosys OS delivers equivalent spatial, kinetic, and graphical throughput on a bare MCU without a GPU or MMU while drawing **110–150 mW**.
+Autonomous wearables capable of multi-constellation GNSS telemetry, offline raster topological mapping, heuristic A* road pathfinding over tens of thousands of nodes, 60 FPS GPU-less motion physics, differential video playback, and real-time IMU instrumentation normally require ARM Cortex-A Application Processors (MPUs) backed by MMUs, dedicated GPUs, and gigabytes of DRAM. Exosys OS achieves equivalent spatial, kinetic, and graphical throughput on a bare MCU with no GPU, no MMU, and a hard **4 MB net Quad PSRAM** ceiling.
 
 ---
 
@@ -24,7 +24,7 @@ Autonomous wearables capable of multi-constellation GNSS telemetry, offline rast
 
 Running heavy spatial, RF, and graphical workloads concurrently on an MCU hits three hard physical walls:
 1. **SPI Bus Contention:** Streaming map clusters and animated wallpapers from a MicroSD card while pushing DMA display frames causes bus stalls and tearing.
-2. **PSRAM Latency & Heap Fragmentation:** External QSPI PSRAM (8 MB) is large but significantly slower than internal SRAM (512 KB). Dynamic heap allocations (`malloc`/`new`) during real-time pan/zoom or UI transitions fragment RAM and trigger Guru Meditation panics.
+2. **Quad PSRAM Bandwidth & Heap Fragmentation:** External Quad SPI PSRAM (8 MB physical over a 4-bit bus, operating within a **4 MB net usable runtime space**) is significantly slower and tighter than desktop DRAM. Dynamic allocations (`malloc`/`new`) during real-time pan/zoom or UI transitions quickly fragment the heap and trigger Guru Meditation panics.
 3. **FAT32 File-System Overhead:** Storing high-zoom maps (Z15–Z20) as loose tile files produces millions of directory entries, driving `SdFat` `open()` latencies past **15 ms** per tile.
 
 Exosys OS eliminates these constraints through **Three-Tier Compute Asymmetry** (PC JIT Forge + Android Tactical Hub + ESP32-S3 SMP Kernel) and **Static Monolithic Memory Arenas**.
@@ -56,7 +56,7 @@ Exosys OS eliminates these constraints through **Three-Tier Compute Asymmetry** 
 |                                 | Recursive Mutexes & Spinlocks                   |
 |                                 v                                                 |
 |  +-----------------------------------------------------------------------------+  |
-|  |                    8 MB QSPI PSRAM (MONOLITHIC ARENAS)                      |  |
+|  |        8 MB QUAD PSRAM (4-BIT BUS // 4 MB NET USABLE ARENA BUDGET)          |  |
 |  |  - global_arena (2.09 MB): L1 Map Tiles (16x 256x256) <-> A* Graph Overlay  |  |
 |  |  - vault_arena  (819 KB) : L2 Lock-Free QOI Cache (20 slots) <-> .EXND VRAM |  |
 |  |  - shadow_buffer (128 KB): Zero-Copy Pointer Swap Staging Bank              |  |
@@ -87,7 +87,7 @@ Exosys OS isolates blocking I/O, RF interrupts, and deterministic frame renderin
 | **Core 1 (`APP_CPU`)** | **CartoEngine & A* Router** | Executes sub-pixel inertia physics, multitouch pinch-to-zoom, bare-metal UBX GNSS injection, and multi-sector A* routing. | Requires exclusive, high-bandwidth access to `global_arena` during destructive VRAM overlay. | Computes routes across 38,000 nodes and projects Mercator polylines in milliseconds. |
 | **Core 1 (`APP_CPU`)** | **BackgroundEngine** | Streams `.EXND` V32 differential video from internal `FFat` flash using Delta RLE and 2x spatial upscaling. | Synchronizes with `lvgl_mutex` to invalidate strictly modified bounding boxes. | Smooth animated wallpapers under a customizable drag-and-drop clock HUD. |
 | **Core 1 (`APP_CPU`)** | **ToolsEngine & KinEngine** | Runs Bosch BMI270 kinematic filters (TTW, ZUPT, step/shock latches, 2x/6x shakes, auto Touch Shield) and field instruments (Optics, Clinometer, Peak-G, Metronome). | Deterministic 25–50 Hz sensor polling with haptic feedback suppression prevents false triggers. | Instant shake-to-torch, pocket-touch immunity, and high-rate impact measurement. |
-| **IRAM ISR** | **GPIO 0 Hardware Button** | `gpio0_isr()` latches clicks in IRAM with a 250 ms FreeRTOS tick debounce. | Polling fails during heavy SPI/flash transfers or sleep dim states. | Zero missed clicks for global Back routing, alarm abort, and instant screen wake. |
+| **IRAM ISR** | **GPIO 0 Hardware Button** | `gpio0_isr()` latches clicks in IRAM with a 250 ms FreeRTOS tick debounce. | Polling fails during heavy SPI/flash transfers or display-off states. | Zero missed clicks for global Back routing, alarm abort, and instant screen wake. |
 
 ---
 
@@ -99,7 +99,7 @@ Exosys OS isolates blocking I/O, RF interrupts, and deterministic frame renderin
 * **Zero-Copy Pointer Swapping:** Once GhostMiner decodes a tile into `shadow_buffer`, it swaps the 32-bit pointer inside a critical spinlock (`tiles[best_idx].buffer = shadow_buffer`) instead of copying 131,072 bytes. Cost: **1 CPU clock cycle**.
 
 ### 3.2. Destructive VRAM Overlay for Heuristic A* Pathfinding
-* **The Overlay Protocol:** On route calculation, CartoEngine parks GhostMiner (`pausa_lectura_sd = true`), redirects all 16 LVGL tile descriptors to a single 128 KB `static_placeholder`, and **destructively repurposes the 2,097,152-byte `global_arena`** as a contiguous routing workspace.
+* **The Overlay Protocol:** Running city-scale A* while keeping 16 map tiles alive exceeds the 4 MB net Quad PSRAM budget. On route calculation, CartoEngine parks GhostMiner (`pausa_lectura_sd = true`), redirects all 16 LVGL tile descriptors to a single 128 KB `static_placeholder`, and **destructively repurposes the 2,097,152-byte `global_arena`** as a contiguous routing workspace.
 * **Multi-Sector Stitching:** `run_astar_multi_hwy_files()` stitches up to 24 `.HWY` sector files plus `/ARTERIAL.HWY` using a 32,768-bucket spatial hash table to weld boundary nodes—allocating up to **38,000 nodes** and **75,000 bidirectional edges** in `global_arena` while using `vault_arena` (819 KB) as a binary min-heap.
 * **Sub-Millisecond Recovery:** After projecting the path into normalized Mercator coordinates (`route_norm_pool`), the engine invalidates L2 cache flags and resumes GhostMiner, hydrating live map tiles directly beneath the rendered route polyline.
 
@@ -123,7 +123,7 @@ Software scaling/alpha-blending full screens on an ESP32-S3 collapses frame rate
   * **Peak-G Impact Analyzer:** High-rate IMU sampling mode (`kin_high_rate_mode`) with real-time waveform scope and saturation/clipping badge.
   * **Tactile/Audio Metronome:** Precision BPM pacing engine.
 * **Kinematics & Gesture Engine (`KinEngine`):**
-  * **Tilt-to-Wake (TTW) & Power Management:** Combines Bosch tilt interrupts with gyro delta validation and reading-pose geometry. Supports Tactical Off (4 s screensaver cutoff) and Passive Always-On modes, plus configurable 30 s Hub auto-saver and 1:45 dim / 2:00 off timeouts with an active-task whitelist.
+  * **Tilt-to-Wake (TTW) & Display Sleep Control:** Combines Bosch tilt interrupts with gyro delta validation and reading-pose geometry. Supports Tactical Off (4 s screensaver cutoff) and Passive Always-On modes, plus configurable 30 s Hub auto-saver and 1:45 dim / 2:00 off timeouts with an active-task whitelist.
   * **Automatic Touch Shield:** Detects out-of-pose carrying to reject accidental skin/fabric touches.
   * **Vector-Inversion Shake Gestures:** 6x strong shake launches the optical torch from any screen; 2x–4x shake cycles torch modes or unlocks screensaver to Hub.
   * **DRV2605 Haptic Suppression:** Masks IMU shock/step triggers during haptic motor firing (`kin_notify_haptic()`).
@@ -144,13 +144,13 @@ Software scaling/alpha-blending full screens on an ESP32-S3 collapses frame rate
 
 | Metric / Subsystem | Commercial Smartwatch (MPU) | Standard Embedded MCU | Exosys OS Architecture (ESP32-S3) |
 | :--- | :--- | :--- | :--- |
-| **Power Consumption** | > 1,500 mW (< 18 h battery) | 50–90 mW | **110–150 mW (Multi-day autonomy)** |
+| **Memory Footprint** | 1–2 GB LPDDR DRAM + MMU | 320–512 KB SRAM | **4 MB Net Quad PSRAM (Static Multiplexed Arenas)** |
 | **Map Storage Strategy** | Cloud-dependent / SQLite | Millions of loose PNG/BIN files | **OSM Urban Pruning (-89%) + 32x32 `.QOI` Clusters** |
 | **SD File Open Overhead** | N/A (eMMC ext4) | > 15 ms per tile (FAT32 degradation) | **1024:1 File Reduction + 8 KB Column-Major Header Cache** |
 | **UI Motion & Transitions** | Dedicated GPU Compositor | Static hard-cuts / tearing | **UiMorph Z-Axis + Hardware AMOLED Shutter + Drum Scroll** |
 | **Video Playback Engine** | Hardware GPU H.264 | Unfeasible / SPI bus lockup | **`.EXND` V32 in `FFat` + Delta RLE + 2x Upscaling** |
 | **Autonomous A* Routing** | Offloaded to smartphone API | Out-of-Memory (RAM exhaustion) | **Destructive 2 MB VRAM Overlay (38k nodes / 75k edges)** |
-| **Development Workflow** | Slow emulator / Android SDK | Flash-wait-debug on hardware | **Dual-target PlatformIO (`twatch_ultra` + native SDL2 `pc_sim`)** |
+| **Development Workflow** | Heavy emulator / Android SDK | Flash-wait-debug on hardware | **Dual-target PlatformIO (`twatch_ultra` + native SDL2 `pc_sim`)** |
 | **Hardware BOM Cost** | > $400–$600 USD | $15–$30 USD | **< $60 USD (Full Tactical Instrument)** |
 
 ---
@@ -158,7 +158,7 @@ Software scaling/alpha-blending full screens on an ESP32-S3 collapses frame rate
 ## 5. Target Applications & Use Cases
 
 1. **Off-Grid Search and Rescue (SAR) & Tactical Navigation:** Zero-dependency offline cartography, multi-constellation GNSS telemetry, autonomous A* routing, and field optics/kinematics in zero-infrastructure environments.
-2. **Ultra-Low-Power Edge Instrumentation:** High-refresh-rate HMI, IMU telemetry logging, and long-range RF/LoRa node control on microcontroller power budgets.
+2. **MCU-Class Edge Instrumentation:** High-refresh-rate HMI, IMU telemetry logging, and long-range RF/LoRa node control on compact dual-core microcontrollers.
 3. **Next-Generation Wearable Frameworks:** Proven architectural reference (`.EXND`, `CartoEngine`, `UiMorph`) for delivering fluid 60 FPS interfaces and spatial computing on ESP32-S3, RP2350, or STM32 hardware without adding an MPU or GPU.
 
 ---
@@ -166,11 +166,11 @@ Software scaling/alpha-blending full screens on an ESP32-S3 collapses frame rate
 ## 6. Hardware Requirements, Setup & PC Simulator Guide
 
 ### 6.1. Required Hardware (For Physical Deployment)
-1. **LilyGo T-Watch Ultra (ESP32-S3):** 16 MB Flash, 8 MB QSPI PSRAM, 410x502 AMOLED Touch Display, U-Blox MIA-M10Q GNSS, Bosch BMI270 IMU, AXP2101 PMU, PCF85063A RTC, DRV2605L Haptics, and SX1262 LoRa.
+1. **LilyGo T-Watch Ultra (ESP32-S3):** 16 MB Flash, 8 MB Quad PSRAM (4-bit bus, 4 MB net usable), 410x502 AMOLED Touch Display, U-Blox MIA-M10Q GNSS, Bosch BMI270 IMU, AXP2101 PMU, PCF85063A RTC, DRV2605L Haptics, and SX1262 LoRa.
 2. **MicroSD Card (8 GB – 32 GB):** Formatted strictly as **FAT32**.
 3. **USB-C Data Cable** (not charge-only).
 
-*(Why won't this boot on a generic $5 ESP32? `init_carto_engine()` allocates over **3.2 MB of contiguous PSRAM** at startup for map/video arenas. Any board lacking 8 MB PSRAM will immediately panic).*
+*(Why won't this boot on a generic $5 ESP32? `init_carto_engine()` allocates over **3.2 MB of contiguous PSRAM** at startup for map/video arenas. Any board lacking at least 4 MB of usable PSRAM will immediately panic).*
 
 ### 6.2. Step 1: Prepare the MicroSD Card
 Create the following directory layout at the root of the FAT32 MicroSD card:
@@ -222,7 +222,7 @@ Exosys-OS/
 ├── boards/                     # Custom ESP32-S3 board definitions (LilyGo T-Watch Ultra)
 ├── lib/                        # Hardware-specific audio & peripheral libraries (libhelix-mp3)
 ├── src/
-│   ├── main.cpp                # FreeRTOS SMP kernel, Hub UI, GPIO 0 ISR & power state machine
+│   ├── main.cpp                # FreeRTOS SMP kernel, Hub UI, GPIO 0 ISR & display state machine
 │   ├── CartoEngine.cpp/.h      # GhostMiner, QOI-565 IRAM codec, L2 Vault & Multi-Sector A*
 │   ├── BackgroundEngine.cpp/.h # .EXND V32 decoder, FFat async copy, Clock HUD & TCP (:8892)
 │   ├── NetworkEngine.cpp/.h    # Wi-Fi, VisionRX UDP (:8888/:8889), NimBLE radar & QR v2-L gen
@@ -230,7 +230,7 @@ Exosys-OS/
 │   ├── ToolsEngine.cpp/.h      # Tactical Optics, 2-axis Clinometer, Peak-G scope & Metronome
 │   ├── UiMorph.cpp/.h          # Z-Axis transitions, AMOLED brightness shutter, press feel & drum scroll
 │   ├── KinEngine.cpp/.h        # BMI270 TTW, Touch Shield, 2x/6x shakes, ZUPT & haptic masking
-│   ├── PowerEngine.cpp/.h      # AXP2101 PMU management & thermal throttling
+│   ├── PowerEngine.cpp/.h      # AXP2101 PMU telemetry & thermal throttling
 │   ├── TimeEngine.cpp/.h       # PCF85063A RTC sync, GNSS time lock & math-dismiss alarms
 │   ├── Settings.cpp/.h         # NVS persistence & system configuration UI
 │   └── sim/                    # Native desktop simulator (SDL2 + LVGL 9)
