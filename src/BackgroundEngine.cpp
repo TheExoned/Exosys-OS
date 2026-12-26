@@ -1,23 +1,25 @@
 #include "BackgroundEngine.h"
-#include "TimeEngine.h"  
-#include "PowerEngine.h" 
-#include <SdFat.h>           
+#include "TimeEngine.h"
+#include "PowerEngine.h"
+#include <SdFat.h>
 #include "esp_heap_caps.h"
-#include <FFat.h> 
+#include <FFat.h>
 #include <Preferences.h>
 #include <Wire.h>
 #include <WiFi.h>
+#include "KinEngine.h"
+#include "UiMorph.h"
 
 lv_obj_t * scr_screensaver = NULL;
 lv_obj_t * scr_vision_menu = NULL;
-lv_obj_t * scr_vault_menu = NULL; 
+lv_obj_t * scr_vault_menu = NULL;
 
-extern SdFs sd;             
-static fs::File internal_exnd; 
+extern SdFs sd;
+static fs::File internal_exnd;
 
-static lv_img_dsc_t exnd_img_dsc; 
-static lv_obj_t* img_screensaver = NULL; 
-static uint8_t* local_decoder_buf = NULL; 
+static lv_img_dsc_t exnd_img_dsc;
+static lv_obj_t* img_screensaver = NULL;
+static uint8_t* local_decoder_buf = NULL;
 static lv_timer_t* exnd_timer = NULL;
 
 static lv_obj_t * lbl_bg_time_shadow = NULL;
@@ -35,9 +37,9 @@ static uint8_t total_aw_count = 0;
 static uint8_t current_aw_index = 1;
 
 extern lv_obj_t * scr_selector;
-extern uint8_t * vault_arena;       
-extern void invalidate_map_cache(); 
-extern volatile bool pausa_lectura_sd; 
+extern uint8_t * vault_arena;
+extern void invalidate_map_cache();
+extern volatile bool pausa_lectura_sd;
 extern SemaphoreHandle_t lvgl_mutex;
 extern volatile bool ghost_miner_parked;
 extern TaskHandle_t ghost_miner_handle;
@@ -61,16 +63,19 @@ static lv_obj_t * ta_rename = NULL;
 static uint8_t editing_index = 0;
 static lv_obj_t * active_label_ptr = NULL;
 
-volatile uint8_t ttw_mode = 1; 
+volatile uint8_t ttw_mode = 1;
 static lv_obj_t * btn_ttw_giro = NULL;
 static lv_obj_t * btn_ttw_pasivo = NULL;
+volatile bool hub_auto_saver = true;
+static lv_obj_t * btn_hub_saver = NULL;
+static lv_obj_t * btn_touch_shield = NULL;
 
 static bool clock_edit_mode = false;
 static uint32_t clock_press_start = 0;
 static bool is_exiting_bg = false;
 
 static lv_obj_t * hud_clock_edit = NULL;
-static lv_obj_t * slider_color = NULL; 
+static lv_obj_t * slider_color = NULL;
 static lv_obj_t * slider_scale = NULL;
 
 static int16_t cur_clk_x = 145;
@@ -81,15 +86,15 @@ static bool force_time_label_refresh = true;
 
 static const lv_font_t * clk_sizes[8] = {
     &lv_font_montserrat_16, &lv_font_montserrat_20, &lv_font_montserrat_24, &lv_font_montserrat_28,
-    &lv_font_montserrat_32, &lv_font_montserrat_36, &lv_font_montserrat_40, &lv_font_montserrat_48  
+    &lv_font_montserrat_32, &lv_font_montserrat_36, &lv_font_montserrat_40, &lv_font_montserrat_48
 };
 
 static const uint32_t clk_palette[37] = {
     0xFFFFFF, 0xFF0000, 0xFF2A00, 0xFF5500, 0xFF8000, 0xFFAA00, 0xFFD500,
-    0xFFFF00, 0xD4FF00, 0xAAFF00, 0x80FF00, 0x55FF00, 0x2AFF00, 0x00FF00, 
-    0x00FF2A, 0x00FF55, 0x00FF80, 0x00FFAA, 0x00FFD4, 0x00FFFF, 0x00D4FF, 
-    0x00AAFF, 0x0080FF, 0x0055FF, 0x002AFF, 0x0000FF, 0x2A00FF, 0x5500FF, 
-    0x8000FF, 0xAA00FF, 0xD400FF, 0xFF00FF, 0xFF00D4, 0xFF00AA, 0xFF0080, 
+    0xFFFF00, 0xD4FF00, 0xAAFF00, 0x80FF00, 0x55FF00, 0x2AFF00, 0x00FF00,
+    0x00FF2A, 0x00FF55, 0x00FF80, 0x00FFAA, 0x00FFD4, 0x00FFFF, 0x00D4FF,
+    0x00AAFF, 0x0080FF, 0x0055FF, 0x002AFF, 0x0000FF, 0x2A00FF, 0x5500FF,
+    0x8000FF, 0xAA00FF, 0xD400FF, 0xFF00FF, 0xFF00D4, 0xFF00AA, 0xFF0080,
     0xFF0055, 0xFF002A
 };
 
@@ -171,7 +176,7 @@ static void save_current_clock_profile() {
 
     p_clk.putUInt(key_pos, pos);
     p_clk.putUInt(key_sty, hex);
-    p_clk.putUInt(key_scl, cur_clk_size_idx); 
+    p_clk.putUInt(key_scl, cur_clk_size_idx);
     p_clk.end();
 }
 
@@ -182,12 +187,12 @@ static void build_clock_edit_hud() {
     slider_color = lv_slider_create(scr_screensaver);
     lv_obj_set_size(slider_color, 280, 25);
     lv_obj_align(slider_color, LV_ALIGN_BOTTOM_MID, 0, -80);
-    lv_slider_set_range(slider_color, 0, 36); 
+    lv_slider_set_range(slider_color, 0, 36);
     lv_slider_set_value(slider_color, cur_clk_color_idx, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(slider_color, lv_color_hex(clk_palette[cur_clk_color_idx]), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(slider_color, lv_color_hex(0x222222), LV_PART_MAIN);
     lv_obj_add_flag(slider_color, LV_OBJ_FLAG_HIDDEN);
-    
+
     lv_obj_add_event_cb(slider_color, [](lv_event_t * e) {
         lv_obj_t * sl = (lv_obj_t *)lv_event_get_target(e);
         cur_clk_color_idx = lv_slider_get_value(sl);
@@ -199,12 +204,12 @@ static void build_clock_edit_hud() {
     slider_scale = lv_slider_create(scr_screensaver);
     lv_obj_set_size(slider_scale, 280, 25);
     lv_obj_align(slider_scale, LV_ALIGN_BOTTOM_MID, 0, -80);
-    lv_slider_set_range(slider_scale, 0, 7); 
+    lv_slider_set_range(slider_scale, 0, 7);
     lv_slider_set_value(slider_scale, cur_clk_size_idx, LV_ANIM_OFF);
     lv_obj_set_style_bg_color(slider_scale, lv_color_hex(0x00E5FF), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(slider_scale, lv_color_hex(0x222222), LV_PART_MAIN);
     lv_obj_add_flag(slider_scale, LV_OBJ_FLAG_HIDDEN);
-    
+
     lv_obj_add_event_cb(slider_scale, [](lv_event_t * e) {
         lv_obj_t * sl = (lv_obj_t *)lv_event_get_target(e);
         cur_clk_size_idx = (uint8_t)lv_slider_get_value(sl);
@@ -230,7 +235,7 @@ static void build_clock_edit_hud() {
     lv_label_set_text(lbl_s, "ESCALA");
     lv_obj_center(lbl_s);
     lv_obj_add_event_cb(btn_size, [](lv_event_t * e) {
-        lv_obj_add_flag(slider_color, LV_OBJ_FLAG_HIDDEN); 
+        lv_obj_add_flag(slider_color, LV_OBJ_FLAG_HIDDEN);
         if(lv_obj_has_flag(slider_scale, LV_OBJ_FLAG_HIDDEN)) lv_obj_clear_flag(slider_scale, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(slider_scale, LV_OBJ_FLAG_HIDDEN);
     }, LV_EVENT_CLICKED, NULL);
@@ -243,7 +248,7 @@ static void build_clock_edit_hud() {
     lv_label_set_text(lbl_c, "COLOR");
     lv_obj_center(lbl_c);
     lv_obj_add_event_cb(btn_col, [](lv_event_t * e) {
-        lv_obj_add_flag(slider_scale, LV_OBJ_FLAG_HIDDEN); 
+        lv_obj_add_flag(slider_scale, LV_OBJ_FLAG_HIDDEN);
         if(lv_obj_has_flag(slider_color, LV_OBJ_FLAG_HIDDEN)) lv_obj_clear_flag(slider_color, LV_OBJ_FLAG_HIDDEN);
         else lv_obj_add_flag(slider_color, LV_OBJ_FLAG_HIDDEN);
     }, LV_EVENT_CLICKED, NULL);
@@ -261,7 +266,7 @@ static void build_clock_edit_hud() {
         if (slider_scale) { lv_obj_del(slider_scale); slider_scale = NULL; }
         if (slider_color) { lv_obj_del(slider_color); slider_color = NULL; }
         if (hud_clock_edit) { lv_obj_del(hud_clock_edit); hud_clock_edit = NULL; }
-        
+
         if (lbl_bg_batt) lv_obj_clear_flag(lbl_bg_batt, LV_OBJ_FLAG_HIDDEN);
         clock_edit_mode = false;
         if (exnd_timer) lv_timer_resume(exnd_timer);
@@ -278,7 +283,7 @@ static void exit_to_map_task(lv_timer_t * t) {
 static void exit_to_alarms_task(lv_timer_t * t) {
     extern lv_obj_t * scr_settings_clock;
     extern void init_settings_screens();
-    
+
     if (scr_settings_clock == NULL) {
         init_settings_screens();
     }
@@ -345,7 +350,7 @@ static void clock_touch_cb(lv_event_t * e) {
 static void screensaver_touch_cb(lv_event_t * e) {
     if (e != NULL) {
         lv_obj_t * target = (lv_obj_t *)lv_event_get_target(e);
-        if (target != scr_screensaver) return; 
+        if (target != scr_screensaver) return;
     }
 
     static uint32_t last_touch = 0;
@@ -353,23 +358,23 @@ static void screensaver_touch_cb(lv_event_t * e) {
     last_touch = millis();
 
     if (async_transfer_active || clock_edit_mode) return;
-    
-    if (is_exiting_bg) return; 
+
+    if (is_exiting_bg) return;
     is_exiting_bg = true;
 
     lv_timer_create(exit_to_map_task, 50, NULL);
 }
 
 void scan_animated_wallpapers() {
-    secure_spi_lock(); 
+    secure_spi_lock();
     total_aw_count = 0;
     char path[64];
     for (int i = 1; i <= 99; i++) {
         sprintf(path, "/WALLPAPERS/ANIMATED/AW%d.exnd", i);
-        if (sd.exists(path)) total_aw_count++; 
-        else break; 
+        if (sd.exists(path)) total_aw_count++;
+        else break;
     }
-    release_spi_lock(); 
+    release_spi_lock();
 }
 
 static void close_modal_cb(lv_event_t * e) {
@@ -392,6 +397,7 @@ static void apply_wallpaper_cb(lv_event_t * e) {
     prefs.putUInt("aw_idx", idx);
     prefs.end();
 
+    ui_morph_clear_stack();
     lv_scr_load(scr_screensaver);
     iniciar_transferencia_async(idx);
 }
@@ -402,7 +408,7 @@ static void wp_item_click_cb(lv_event_t * e) {
     uint16_t w = 0, h = 0;
     uint32_t frames = 0, size_bytes = 0;
     uint8_t fps = 0;
-    
+
     park_sd_bus();
     bool info_ok = get_aw_info_from_sd(idx, &w, &h, &frames, &fps, &size_bytes);
     if (!info_ok) {
@@ -440,7 +446,7 @@ static void wp_item_click_cb(lv_event_t * e) {
         if (read_aw_preview_from_sd(idx, preview_psram_buf, w * h * 2)) {
             lv_obj_t * canvas = lv_canvas_create(popup);
             lv_canvas_set_buffer(canvas, preview_psram_buf, w, h, LV_COLOR_FORMAT_RGB565);
-            lv_img_set_zoom(canvas, 102); 
+            lv_img_set_zoom(canvas, 102);
             lv_obj_align(canvas, LV_ALIGN_TOP_MID, 0, 40);
         }
     }
@@ -505,7 +511,7 @@ static void edit_name_cb(lv_event_t * e) {
     if (kb_rename != NULL || ta_rename != NULL) return;
     editing_index = (uint8_t)(uintptr_t)lv_event_get_user_data(e);
     lv_obj_t * btn = (lv_obj_t *)lv_event_get_target(e);
-    active_label_ptr = lv_obj_get_child(lv_obj_get_parent(btn), 0); 
+    active_label_ptr = lv_obj_get_child(lv_obj_get_parent(btn), 0);
 
     ta_rename = lv_textarea_create(scr_vault_menu);
     lv_obj_set_size(ta_rename, 370, 50);
@@ -553,7 +559,10 @@ void build_wallpaper_list() {
         lv_label_set_text(lbl_edit, LV_SYMBOL_EDIT);
         lv_obj_center(lbl_edit);
         lv_obj_add_event_cb(btn_edit, edit_name_cb, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
+        ui_attach_press_feel(btn_edit);
     }
+
+    ui_attach_wear_scroll(list);
 
     lv_obj_t * btn_back = lv_btn_create(scr_vault_menu);
     lv_obj_set_size(btn_back, 370, 50);
@@ -562,49 +571,120 @@ void build_wallpaper_list() {
     lv_obj_t * lbl_back = lv_label_create(btn_back);
     lv_label_set_text(lbl_back, "VOLVER");
     lv_obj_center(lbl_back);
-    lv_obj_add_event_cb(btn_back, [](lv_event_t * e) { lv_scr_load(scr_vision_menu); }, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(btn_back, [](lv_event_t * e) {
+        (void)e;
+        if (scr_vision_menu != NULL) lv_scr_load(scr_vision_menu);
+        else lv_scr_load(scr_selector);
+        ui_morph_play_close();
+    }, LV_EVENT_CLICKED, NULL);
+
+    ui_attach_press_feel(btn_back);
 }
 
+
 static void update_ttw_ui() {
-    if (!btn_ttw_giro || !btn_ttw_pasivo) return;
-    if (ttw_mode == 1) {
-        lv_obj_set_style_bg_color(btn_ttw_giro, lv_color_hex(0x00E5FF), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(btn_ttw_giro, 0), lv_color_black(), 0);
-        lv_obj_set_style_bg_color(btn_ttw_pasivo, lv_color_hex(0x111111), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(btn_ttw_pasivo, 0), lv_color_hex(0xFFFFFF), 0);
-    } else {
-        lv_obj_set_style_bg_color(btn_ttw_pasivo, lv_color_hex(0x00FF41), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(btn_ttw_pasivo, 0), lv_color_black(), 0);
-        lv_obj_set_style_bg_color(btn_ttw_giro, lv_color_hex(0x111111), 0);
-        lv_obj_set_style_text_color(lv_obj_get_child(btn_ttw_giro, 0), lv_color_hex(0xFFFFFF), 0);
+    if (btn_ttw_giro && btn_ttw_pasivo) {
+        if (ttw_mode == 1) {
+            lv_obj_set_style_bg_color(btn_ttw_giro, lv_color_hex(0x00E5FF), 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(btn_ttw_giro, 0), lv_color_black(), 0);
+            lv_obj_set_style_bg_color(btn_ttw_pasivo, lv_color_hex(0x111111), 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(btn_ttw_pasivo, 0), lv_color_hex(0xFFFFFF), 0);
+        } else {
+            lv_obj_set_style_bg_color(btn_ttw_pasivo, lv_color_hex(0x00FF41), 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(btn_ttw_pasivo, 0), lv_color_black(), 0);
+            lv_obj_set_style_bg_color(btn_ttw_giro, lv_color_hex(0x111111), 0);
+            lv_obj_set_style_text_color(lv_obj_get_child(btn_ttw_giro, 0), lv_color_hex(0xFFFFFF), 0);
+        }
+    }
+    if (btn_hub_saver) {
+        lv_obj_t * lbl = lv_obj_get_child(btn_hub_saver, 0);
+        if (hub_auto_saver) {
+            lv_obj_set_style_bg_color(btn_hub_saver, lv_color_hex(0xF2FF00), 0);
+            if (lbl) {
+                lv_label_set_text(lbl, "AUTO-PROTECTOR 30s: SI\n(Vuelve al fondo en reposo)");
+                lv_obj_set_style_text_color(lbl, lv_color_black(), 0);
+            }
+        } else {
+            lv_obj_set_style_bg_color(btn_hub_saver, lv_color_hex(0x111111), 0);
+            if (lbl) {
+                lv_label_set_text(lbl, "AUTO-PROTECTOR 30s: NO\n(Mantiene el menu principal)");
+                lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
+            }
+        }
+    }
+    if (btn_touch_shield) {
+        lv_obj_t * lbl = lv_obj_get_child(btn_touch_shield, 0);
+        if (kin_touch_shield_enabled) {
+            lv_obj_set_style_bg_color(btn_touch_shield, lv_color_hex(0x5BFF1A), 0);
+            if (lbl) {
+                lv_label_set_text(lbl, "ESCUDO TACTIL: AUTO\n(Bloquea roces fuera de pose)");
+                lv_obj_set_style_text_color(lbl, lv_color_black(), 0);
+            }
+        } else {
+            lv_obj_set_style_bg_color(btn_touch_shield, lv_color_hex(0x111111), 0);
+            if (lbl) {
+                lv_label_set_text(lbl, "ESCUDO TACTIL: OFF\n(Tactil siempre libre)");
+                lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
+            }
+        }
     }
 }
 
 static void set_ttw_mode(uint8_t mode) {
     ttw_mode = mode;
-    Preferences p; 
-    p.begin("exoned", false); 
-    p.putUInt("ttw_mode", mode); 
+    Preferences p;
+    p.begin("exoned", false);
+    p.putUInt("ttw_mode", mode);
     p.end();
     update_ttw_ui();
 }
 
+static void toggle_hub_auto_saver() {
+    hub_auto_saver = !hub_auto_saver;
+    Preferences p;
+    p.begin("exoned", false);
+    p.putBool("hub_saver", hub_auto_saver);
+    p.end();
+    update_ttw_ui();
+}
+
+static void toggle_touch_shield() {
+    kin_set_touch_shield_enabled(!kin_touch_shield_enabled);
+    Preferences p;
+    p.begin("exoned", false);
+    p.putBool("t_shield", kin_touch_shield_enabled);
+    p.end();
+    update_ttw_ui();
+}
+
+static void open_vault_screen_cb() {
+    park_sd_bus(); scan_animated_wallpapers(); unpark_sd_bus();
+    if (scr_vault_menu != NULL) lv_obj_del(scr_vault_menu);
+    scr_vault_menu = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(scr_vault_menu, lv_color_black(), 0);
+    build_wallpaper_list();
+    lv_scr_load(scr_vault_menu);
+}
+
 void build_vision_menu() {
-    if (scr_vision_menu != NULL) return;
-    
+    if (scr_vision_menu != NULL) {
+        update_ttw_ui();
+        return;
+    }
+
     scr_vision_menu = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_vision_menu, lv_color_hex(0x05000A), 0);
     lv_obj_clear_flag(scr_vision_menu, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t * title = lv_label_create(scr_vision_menu);
-    lv_label_set_text(title, ">> GESTOR DE VISION <<");
+    lv_label_set_text(title, ">> SCREEN <<");
     lv_obj_set_style_text_color(title, lv_color_hex(0x00E5FF), 0);
     lv_obj_set_style_text_font(title, &lv_font_montserrat_20, 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 30);
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 20);
 
     lv_obj_t * btn_wp = lv_btn_create(scr_vision_menu);
-    lv_obj_set_size(btn_wp, 340, 70);
-    lv_obj_align(btn_wp, LV_ALIGN_TOP_MID, 0, 90);
+    lv_obj_set_size(btn_wp, 340, 56);
+    lv_obj_align(btn_wp, LV_ALIGN_TOP_MID, 0, 62);
     lv_obj_set_style_bg_color(btn_wp, lv_color_hex(0x111111), 0);
     lv_obj_set_style_border_color(btn_wp, lv_color_hex(0x00E5FF), 0);
     lv_obj_set_style_border_width(btn_wp, 2, 0);
@@ -612,53 +692,86 @@ void build_vision_menu() {
     lv_label_set_text(lbl_wp, "BOVEDA DE FONDOS");
     lv_obj_set_style_text_font(lbl_wp, &lv_font_montserrat_16, 0);
     lv_obj_center(lbl_wp);
-    
     lv_obj_add_event_cb(btn_wp, [](lv_event_t * e) {
-        park_sd_bus(); scan_animated_wallpapers(); unpark_sd_bus();
-        if(scr_vault_menu != NULL) lv_obj_del(scr_vault_menu);
-        scr_vault_menu = lv_obj_create(NULL);
-        lv_obj_set_style_bg_color(scr_vault_menu, lv_color_black(), 0);
-        build_wallpaper_list();
-        lv_scr_load(scr_vault_menu);
+        lv_obj_t * btn = (lv_obj_t *)lv_event_get_target(e);
+        ui_morph_open(btn, lv_color_hex(0x00E5FF), open_vault_screen_cb);
     }, LV_EVENT_CLICKED, NULL);
 
+    // Fila doble: GIRO TACTICO | VISION PASIVA
     btn_ttw_giro = lv_btn_create(scr_vision_menu);
-    lv_obj_set_size(btn_ttw_giro, 340, 70);
-    lv_obj_align(btn_ttw_giro, LV_ALIGN_TOP_MID, 0, 180);
+    lv_obj_set_size(btn_ttw_giro, 166, 66);
+    lv_obj_align(btn_ttw_giro, LV_ALIGN_TOP_MID, -87, 130);
     lv_obj_set_style_border_color(btn_ttw_giro, lv_color_hex(0x00E5FF), 0);
     lv_obj_set_style_border_width(btn_ttw_giro, 2, 0);
     lv_obj_t * lbl_giro = lv_label_create(btn_ttw_giro);
-    lv_label_set_text(lbl_giro, "GIRO TACTICO\n(Pantalla apagada)");
-    lv_obj_set_style_text_font(lbl_giro, &lv_font_montserrat_16, 0);
+    lv_label_set_text(lbl_giro, "GIRO TACTICO\n(Apagado)");
+    lv_obj_set_style_text_font(lbl_giro, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_align(lbl_giro, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(lbl_giro);
-    lv_obj_add_event_cb(btn_ttw_giro, [](lv_event_t* e){ set_ttw_mode(1); }, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(btn_ttw_giro, [](lv_event_t * e) { (void)e; set_ttw_mode(1); }, LV_EVENT_CLICKED, NULL);
 
     btn_ttw_pasivo = lv_btn_create(scr_vision_menu);
-    lv_obj_set_size(btn_ttw_pasivo, 340, 70);
-    lv_obj_align(btn_ttw_pasivo, LV_ALIGN_TOP_MID, 0, 270);
+    lv_obj_set_size(btn_ttw_pasivo, 166, 66);
+    lv_obj_align(btn_ttw_pasivo, LV_ALIGN_TOP_MID, 87, 130);
     lv_obj_set_style_border_color(btn_ttw_pasivo, lv_color_hex(0x00FF41), 0);
     lv_obj_set_style_border_width(btn_ttw_pasivo, 2, 0);
     lv_obj_t * lbl_pasivo = lv_label_create(btn_ttw_pasivo);
-    lv_label_set_text(lbl_pasivo, "VISION PASIVA\n(Atenuado Always-On)");
-    lv_obj_set_style_text_font(lbl_pasivo, &lv_font_montserrat_16, 0);
+    lv_label_set_text(lbl_pasivo, "VISION PASIVA\n(Always-On)");
+    lv_obj_set_style_text_font(lbl_pasivo, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_align(lbl_pasivo, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(lbl_pasivo);
-    lv_obj_add_event_cb(btn_ttw_pasivo, [](lv_event_t* e){ set_ttw_mode(2); }, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(btn_ttw_pasivo, [](lv_event_t * e) { (void)e; set_ttw_mode(2); }, LV_EVENT_CLICKED, NULL);
+
+    // Auto-protector 30s en Main Menu
+    btn_hub_saver = lv_btn_create(scr_vision_menu);
+    lv_obj_set_size(btn_hub_saver, 340, 60);
+    lv_obj_align(btn_hub_saver, LV_ALIGN_TOP_MID, 0, 208);
+    lv_obj_set_style_border_color(btn_hub_saver, lv_color_hex(0xF2FF00), 0);
+    lv_obj_set_style_border_width(btn_hub_saver, 2, 0);
+    lv_obj_t * lbl_hs = lv_label_create(btn_hub_saver);
+    lv_label_set_text(lbl_hs, "AUTO-PROTECTOR 30s: SI");
+    lv_obj_set_style_text_font(lbl_hs, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_align(lbl_hs, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(lbl_hs);
+    lv_obj_add_event_cb(btn_hub_saver, [](lv_event_t * e) { (void)e; toggle_hub_auto_saver(); }, LV_EVENT_CLICKED, NULL);
+
+    // Toggle directo del Escudo Tactil
+    btn_touch_shield = lv_btn_create(scr_vision_menu);
+    lv_obj_set_size(btn_touch_shield, 340, 60);
+    lv_obj_align(btn_touch_shield, LV_ALIGN_TOP_MID, 0, 280);
+    lv_obj_set_style_border_color(btn_touch_shield, lv_color_hex(0x5BFF1A), 0);
+    lv_obj_set_style_border_width(btn_touch_shield, 2, 0);
+    lv_obj_t * lbl_sh = lv_label_create(btn_touch_shield);
+    lv_label_set_text(lbl_sh, "ESCUDO TACTIL: AUTO");
+    lv_obj_set_style_text_font(lbl_sh, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_align(lbl_sh, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(lbl_sh);
+    lv_obj_add_event_cb(btn_touch_shield, [](lv_event_t * e) { (void)e; toggle_touch_shield(); }, LV_EVENT_CLICKED, NULL);
 
     update_ttw_ui();
 
     lv_obj_t * btn_back = lv_btn_create(scr_vision_menu);
-    lv_obj_set_size(btn_back, 340, 50);
-    lv_obj_align(btn_back, LV_ALIGN_BOTTOM_MID, 0, -25);
+    lv_obj_set_size(btn_back, 280, 48);
+    lv_obj_align(btn_back, LV_ALIGN_BOTTOM_MID, 0, -24);
     lv_obj_set_style_bg_color(btn_back, lv_color_hex(0xFF005C), 0);
     lv_obj_t * lbl_back = lv_label_create(btn_back);
     lv_label_set_text(lbl_back, "VOLVER");
     lv_obj_center(lbl_back);
-    lv_obj_add_event_cb(btn_back, [](lv_event_t * e) { 
-        lv_scr_load(scr_selector); 
+    lv_obj_add_event_cb(btn_back, [](lv_event_t * e) {
+        (void)e;
+        lv_scr_load(scr_selector);
+        ui_morph_play_close();
     }, LV_EVENT_CLICKED, NULL);
+
+    // Rebote tactil en todos los botones de SCREEN
+    ui_attach_press_feel(btn_wp);
+    ui_attach_press_feel(btn_ttw_giro);
+    ui_attach_press_feel(btn_ttw_pasivo);
+    ui_attach_press_feel(btn_hub_saver);
+    ui_attach_press_feel(btn_touch_shield);
+    ui_attach_press_feel(btn_back);
 }
+
 
 bool vision_back_router() {
     lv_obj_t * cur = lv_scr_act();
@@ -686,7 +799,7 @@ void iniciar_transferencia_async(uint8_t index) {
     if (async_transfer_active || total_aw_count == 0) return;
 
     apagar_motor_exnd();
-    secure_spi_lock(); 
+    secure_spi_lock();
 
     char sd_path[64];
     sprintf(sd_path, "/WALLPAPERS/ANIMATED/AW%d.exnd", index);
@@ -700,10 +813,10 @@ void iniciar_transferencia_async(uint8_t index) {
     }
 
     async_total_bytes = async_sd_source.size();
-    
+
     if (FFat.exists(flash_path)) {
         fs::File check_file = FFat.open(flash_path, FILE_READ);
-        if (check_file && check_file.size() == async_total_bytes) { 
+        if (check_file && check_file.size() == async_total_bytes) {
             check_file.close();
             async_sd_source.close();
             release_spi_lock();
@@ -756,7 +869,7 @@ void iniciar_transferencia_async(uint8_t index) {
         lv_obj_clear_flag(bar_bg_progress, LV_OBJ_FLAG_HIDDEN);
         lv_obj_clear_flag(lbl_bg_progress, LV_OBJ_FLAG_HIDDEN);
         lv_bar_set_value(bar_bg_progress, 0, LV_ANIM_OFF);
-        
+
         lv_obj_set_align(lbl_bg_time_shadow, LV_ALIGN_CENTER);
         lv_obj_set_align(lbl_bg_time, LV_ALIGN_CENTER);
         lv_obj_set_pos(lbl_bg_time_shadow, 2, 2);
@@ -943,7 +1056,7 @@ static void poll_exnd_tcp_server() {
                 if (rem == 0) {
                     if (sd.exists(ph_path)) sd.remove(ph_path);
                     sd.rename(tmp_path, ph_path);
-                    
+
                     if (reload_custom_placeholder()) {
                         client.println("OK_PLACEHOLDER_256");
                     } else {
@@ -1140,9 +1253,9 @@ void background_transfer_loop() {
         if (bytes_read > 0) {
             async_flash_dest.write(async_transfer_buf, bytes_read);
             async_copied_bytes += bytes_read;
-            
+
             uint8_t pct = (uint8_t)(((float)async_copied_bytes / async_total_bytes) * 100.0f);
-            
+
             if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
                 lv_bar_set_value(bar_bg_progress, pct, LV_ANIM_OFF);
                 char buf[32];
@@ -1157,15 +1270,15 @@ void background_transfer_loop() {
         async_flash_dest.close();
         async_sd_source.close();
         async_transfer_active = false;
-        
+
         release_spi_lock();
-        
+
         if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
             lv_obj_add_flag(bar_bg_progress, LV_OBJ_FLAG_HIDDEN);
             lv_obj_add_flag(lbl_bg_progress, LV_OBJ_FLAG_HIDDEN);
             xSemaphoreGiveRecursive(lvgl_mutex);
         }
-        
+
         set_current_aw_index(async_target_index);
         arrancar_motor_exnd(async_target_index);
     }
@@ -1185,7 +1298,7 @@ void init_background_engine() {
 
     if (!names_initialized) {
         Preferences prefs_bg;
-        prefs_bg.begin("exoned", true); 
+        prefs_bg.begin("exoned", true);
         for(int i = 1; i <= 99; i++) {
             char key[16];
             sprintf(key, "aw_name_%d", i);
@@ -1213,11 +1326,11 @@ void init_background_engine() {
                     uint8_t magic[4] = {0};
                     file.read(magic, 4);
                     file.close();
-                    
+
                     if (strncmp((char*)magic, "EXND", 4) != 0) {
                         FFat.remove("/" + fname);
                         Serial.printf("[PURGA] Basura eliminada de FFat: %s\n", fname.c_str());
-                        
+
                         if (current_aw_index == fname.substring(3, fname.indexOf('.')).toInt()) {
                             Preferences prefs_clk;
                             prefs_clk.begin("exoned", false);
@@ -1239,6 +1352,8 @@ void init_background_engine() {
     prefs_bg.begin("exoned", true);
     if (prefs_bg.isKey("ttw_mode")) {
         ttw_mode = prefs_bg.getUInt("ttw_mode", 1);
+        hub_auto_saver = prefs_bg.getBool("hub_saver", true);
+        kin_set_touch_shield_enabled(prefs_bg.getBool("t_shield", true));
     }
     prefs_bg.end();
 
@@ -1251,13 +1366,13 @@ void init_background_engine() {
 
     lbl_bg_time_shadow = lv_label_create(scr_screensaver);
     lv_obj_set_style_text_color(lbl_bg_time_shadow, lv_color_hex(0x000000), LV_PART_MAIN);
-    lv_obj_set_style_text_opa(lbl_bg_time_shadow, 255, LV_PART_MAIN); 
+    lv_obj_set_style_text_opa(lbl_bg_time_shadow, 255, LV_PART_MAIN);
 
     lbl_bg_time = lv_label_create(scr_screensaver);
     lv_obj_add_flag(lbl_bg_time, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_ext_click_area(lbl_bg_time, 25);
     lv_obj_add_event_cb(lbl_bg_time, clock_touch_cb, LV_EVENT_ALL, NULL);
-    
+
     apply_clock_profile(current_aw_index);
 
     lbl_bg_batt = lv_label_create(scr_screensaver);
@@ -1313,19 +1428,19 @@ void init_background_engine() {
 static void exnd_decoder_cb(lv_timer_t * timer) {
     if (!internal_exnd || img_screensaver == NULL || async_transfer_active || !local_decoder_buf) return;
 
-    uint16_t native_w = exnd_target_w * 2; 
+    uint16_t native_w = exnd_target_w * 2;
     uint16_t* p_vram = (uint16_t*)exnd_img_dsc.data;
 
     if (exnd_current_frame >= exnd_total_frames) {
         internal_exnd.seek(16);
-        uint32_t logical_bytes = exnd_target_w * exnd_target_h * 2; 
-        
+        uint32_t logical_bytes = exnd_target_w * exnd_target_h * 2;
+
         if (internal_exnd.read(local_decoder_buf, logical_bytes) != logical_bytes) return;
 
         uint8_t* raw_src = local_decoder_buf;
         uint16_t lx = 0, ly = 0;
         for(uint32_t i = 0; i < logical_bytes; i += 2) {
-            uint16_t color = (raw_src[i] << 8) | raw_src[i+1]; 
+            uint16_t color = (raw_src[i] << 8) | raw_src[i+1];
             uint32_t p_row1 = (ly * 2) * native_w + (lx * 2);
             uint32_t p_row2 = p_row1 + native_w;
             p_vram[p_row1] = color;
@@ -1335,10 +1450,10 @@ static void exnd_decoder_cb(lv_timer_t * timer) {
             lx++;
             if (lx >= exnd_target_w) { lx = 0; ly++; }
         }
-        
+
         lv_obj_invalidate(img_screensaver);
         exnd_current_frame = 1;
-        return; 
+        return;
     }
 
     uint8_t size_buf[4];
@@ -1347,14 +1462,14 @@ static void exnd_decoder_cb(lv_timer_t * timer) {
 
     if (frame_total_size == 4) {
         internal_exnd.seek(internal_exnd.position() + 4);
-    } 
+    }
     else if (frame_total_size > 4) {
-        if (frame_total_size <= 120000) { 
-            if (internal_exnd.read(local_decoder_buf, frame_total_size) != frame_total_size) return; 
-            
+        if (frame_total_size <= 120000) {
+            if (internal_exnd.read(local_decoder_buf, frame_total_size) != frame_total_size) return;
+
             uint32_t ptr = 8;
             uint32_t cursor = 0;
-            uint32_t max_pixels = exnd_target_w * exnd_target_h; 
+            uint32_t max_pixels = exnd_target_w * exnd_target_h;
             uint16_t min_ly = exnd_target_h;
             uint16_t max_ly = 0;
 
@@ -1362,11 +1477,11 @@ static void exnd_decoder_cb(lv_timer_t * timer) {
                 uint16_t skip = local_decoder_buf[ptr] | (local_decoder_buf[ptr+1] << 8);
                 uint16_t write_len = local_decoder_buf[ptr+2] | (local_decoder_buf[ptr+3] << 8);
                 ptr += 4;
-                
+
                 if (skip == 0xFFFF && write_len == 0) break;
                 cursor += skip;
-                
-                if (cursor + write_len > max_pixels) break; 
+
+                if (cursor + write_len > max_pixels) break;
                 if (ptr + (write_len * 2) > frame_total_size) break;
 
                 if (write_len > 0) {
@@ -1425,7 +1540,7 @@ void arrancar_motor_exnd(uint8_t index) {
     char flash_path[32];
     sprintf(flash_path, "/AW_%d.exnd", index);
 
-    internal_exnd = FFat.open(flash_path, FILE_READ); 
+    internal_exnd = FFat.open(flash_path, FILE_READ);
     if (!internal_exnd) {
         fs::File root = FFat.open("/");
         if (root) {
@@ -1475,13 +1590,13 @@ void arrancar_motor_exnd(uint8_t index) {
 
     uint32_t logical_bytes = exnd_target_w * exnd_target_h * 2;
     uint16_t* p_vram = (uint16_t*)vault_arena;
-    internal_exnd.seek(16); 
-    
+    internal_exnd.seek(16);
+
     if (logical_bytes <= 120000 && internal_exnd.read(local_decoder_buf, logical_bytes) == logical_bytes) {
         uint8_t* raw_src = local_decoder_buf;
         uint16_t lx = 0, ly = 0;
         for(uint32_t i = 0; i < logical_bytes; i += 2) {
-            uint16_t color = (raw_src[i] << 8) | raw_src[i+1]; 
+            uint16_t color = (raw_src[i] << 8) | raw_src[i+1];
             uint32_t p_row1 = (ly * 2) * native_w + (lx * 2);
             uint32_t p_row2 = p_row1 + native_w;
             p_vram[p_row1] = color;
@@ -1505,10 +1620,10 @@ void arrancar_motor_exnd(uint8_t index) {
         exnd_img_dsc.header.flags = 0;
         exnd_img_dsc.header.w = native_w;
         exnd_img_dsc.header.h = native_h;
-        exnd_img_dsc.header.stride = native_w * 2; 
+        exnd_img_dsc.header.stride = native_w * 2;
         exnd_img_dsc.data_size = native_w * native_h * 2;
-        exnd_img_dsc.data = vault_arena; 
-        
+        exnd_img_dsc.data = vault_arena;
+
         lv_img_set_src(img_screensaver, &exnd_img_dsc);
         lv_obj_invalidate(img_screensaver);
 
@@ -1529,7 +1644,7 @@ void arrancar_motor_exnd(uint8_t index) {
 void apagar_motor_exnd() {
     if (exnd_timer != NULL) lv_timer_pause(exnd_timer);
     if (internal_exnd) internal_exnd.close();
-    
+
     if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
         if (slider_scale) { lv_obj_del(slider_scale); slider_scale = NULL; }
         if (slider_color) { lv_obj_del(slider_color); slider_color = NULL; }
@@ -1545,8 +1660,8 @@ void apagar_motor_exnd() {
         }
         xSemaphoreGiveRecursive(lvgl_mutex);
     }
-    
-    apply_clock_profile(current_aw_index); 
+
+    apply_clock_profile(current_aw_index);
     release_spi_lock();
 }
 
@@ -1564,12 +1679,12 @@ void set_current_aw_index(uint8_t idx) { current_aw_index = idx; }
 bool get_aw_info_from_sd(uint8_t index, uint16_t *w, uint16_t *h, uint32_t *frames, uint8_t *fps, uint32_t *size_bytes) {
     char sd_path[64];
     sprintf(sd_path, "/WALLPAPERS/ANIMATED/AW%d.exnd", index);
-    
-    secure_spi_lock(); 
+
+    secure_spi_lock();
 
     FsFile file = sd.open(sd_path, O_READ);
     if(!file) { release_spi_lock(); return false; }
-    
+
     *size_bytes = file.size();
     uint8_t header[16];
     file.read(header, 16);
@@ -1577,27 +1692,27 @@ bool get_aw_info_from_sd(uint8_t index, uint16_t *w, uint16_t *h, uint32_t *fram
     *h = header[6] | (header[7] << 8);
     *frames = header[8] | (header[9] << 8) | (header[10] << 16) | (header[11] << 24);
     *fps = header[12];
-    
+
     file.close();
-    release_spi_lock(); 
+    release_spi_lock();
     return true;
 }
 
 bool read_aw_preview_from_sd(uint8_t index, uint16_t* buffer, uint32_t bytes_to_read) {
     char sd_path[64];
     sprintf(sd_path, "/WALLPAPERS/ANIMATED/AW%d.exnd", index);
-    
-    secure_spi_lock(); 
+
+    secure_spi_lock();
 
     FsFile file = sd.open(sd_path, O_READ);
     if(!file) { release_spi_lock(); return false; }
-    
-    file.seek(16); 
+
+    file.seek(16);
     file.read((uint8_t*)buffer, bytes_to_read);
     file.close();
 
     release_spi_lock();
-    
+
     uint8_t* raw = (uint8_t*)buffer;
     for(uint32_t i = 0; i < bytes_to_read; i += 2) {
         uint8_t temp = raw[i];

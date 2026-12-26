@@ -1,12 +1,13 @@
 // =====================================================================
-// KERNEL MAESTRO - GESTOR DE RECURSOS Y HUB TACTICO CYBERPUNK
-// ITERACION DE VUELO: ARQUITECTURA LIMPIA - CERO REDECLARACIONES
+// KERNEL MAESTRO - EXOSYS OS // SALA DE CONTROL PANORAMICA (410x502)
 // =====================================================================
 #include <Arduino.h>
 #include "PowerEngine.h"
 #include "TimeEngine.h"
 #include "KinEngine.h"
+#include "ToolsEngine.h"
 #include "BackgroundEngine.h"
+#include "ExoBoyEngine.h"
 #include <LilyGoLib.h>
 #include <LV_Helper.h>
 #include <SPI.h>
@@ -16,9 +17,7 @@
 #include "NetworkEngine.h"
 #include <math.h>
 #include <Preferences.h>
-
-extern volatile uint32_t current_steps;
-extern volatile uint8_t current_activity;
+#include "UiMorph.h"
 
 // --- DECLARACIONES EXTERNAS PARA SETTINGS Y TTW ---
 extern void init_settings_screens();
@@ -27,146 +26,220 @@ extern lv_obj_t * scr_settings_main;
 extern lv_obj_t * scr_settings_clock;
 extern lv_obj_t * scr_screensaver;
 extern lv_obj_t * scr_vision_menu;
-extern volatile bool kin_tilt_detected;
 extern volatile uint8_t ttw_mode;
+extern volatile bool hub_auto_saver;
+extern bool is_alarm_active();
 
 // PROPIEDAD ABSOLUTA DEL HARDWARE
 SemaphoreHandle_t lvgl_mutex = NULL;
-SemaphoreHandle_t i2c_mutex = NULL; // <--- AGREGA ESTA LÍNEA
+SemaphoreHandle_t i2c_mutex  = NULL;
 SdFs sd;
 HardwareSerial GPSSerial(1);
 TinyGPSPlus gps;
 
-// PUNTEROS GRAFICOS
+// PUNTEROS GRAFICOS GLOBALES
 lv_obj_t * map_screen_ptr = NULL;
-lv_obj_t * scr_selector = NULL;
+lv_obj_t * scr_selector   = NULL;
 
-// RELOJ Y SUBTITULO EN RACK DERECHO SUPERIOR
+// PALETA JERARQUICA AMOLED (80% SILENCIO / ACENTOS FUNCIONALES)
+static constexpr uint32_t COL_BLACK   = 0x000000;
+static constexpr uint32_t COL_CHROME  = 0x1E2E24; // Bordes estructurales silenciosos
+static constexpr uint32_t COL_MUTED   = 0x678270; // Etiquetas secundarias limpias
+static constexpr uint32_t COL_LIME    = 0x5BFF1A; // Fosforo maestro
+static constexpr uint32_t COL_CYAN    = 0x38E8FF; // Acento secundario (Carga / BLE / RF)
+static constexpr uint32_t COL_YELLOW  = 0xF2FF00; // Precaucion / Campo
+static constexpr uint32_t COL_RED     = 0xFF2424; // Alerta critica / Dead-Man / LoRa TX
+static constexpr uint32_t COL_WHITE   = 0xEBFFE4; // Blanco fosforo crudo
+
+// RELOJ CENTRADO SUPERIOR (CLICABLE -> AJUSTES DE RELOJ)
 static lv_obj_t * lbl_hub_clock = NULL;
-static lv_obj_t * lbl_hub_sub = NULL;
+static lv_obj_t * lbl_hub_sub   = NULL;
+static lv_obj_t * tag_time_src  = NULL;
+static lv_obj_t * lbl_time_src  = NULL;
 
-// MATRIZ DE RADIOS (0=BLE, 1=WIFI, 2=LORA, 3=AP)
+// STRIP HORIZONTAL DE RADIOS (0=BLE, 1=WIFI, 2=LORA, 3=AP)
 static lv_obj_t * btn_rad[4] = {NULL, NULL, NULL, NULL};
 static const char * rad_names[4] = {"BLE", "WIFI", "LORA", "AP"};
-static const uint32_t rad_colors[4] = {0x00E5FF, 0x00FF41, 0xFF005C, 0xFFB300};
+static const uint32_t rad_colors[4] = {COL_CYAN, COL_LIME, COL_RED, COL_YELLOW};
 static bool ap_blink_phase = false;
 
-// SLIDERS TACTICOS
-static lv_obj_t * slider_vbus = NULL;
-static lv_obj_t * slider_batt = NULL;
+// SLIDER UNICO DE BRILLO (BRT)
+static lv_obj_t * slider_batt  = NULL;
+static lv_obj_t * lbl_batt_val = NULL;
 
-// ---------------------------------------------------------------------
-// RACK DERECHO: PUNTEROS Y VARIABLES
-// ---------------------------------------------------------------------
-// Motor SPM (Orbital Tridimensional + Nucleo Neuronal)
-static lv_obj_t * w_kin = NULL;
-static lv_obj_t * kin_bg_circle = NULL; 
-static lv_obj_t * kin_arc = NULL; 
-static lv_obj_t * kin_tri_inner[3]; 
-static lv_obj_t * kin_tri_median = NULL; 
-static lv_point_precise_t tri_pts_0[2]; 
-static lv_point_precise_t tri_pts_1[2];
-static lv_point_precise_t tri_pts_2[2];
-static lv_point_precise_t tri_median_pts[2]; 
-static lv_obj_t * kin_dot = NULL;
-static lv_obj_t * lbl_kin_data = NULL;
+// ESTADO CONTEXTUAL DE LA SALA DE CONTROL EXOBOY
+enum RunnerContext : uint8_t {
+    CTX_AUTO = 0, // Estado automatico (actividad + salud)
+    CTX_ODO  = 1, // Odometro / GNSS
+    CTX_PMU  = 2, // Inspeccion energetica / Osciloscopio
+    CTX_RF   = 3  // Inspeccion de enlaces RF
+};
+static RunnerContext runner_ctx    = CTX_AUTO;
+static uint32_t      runner_ctx_ts = 0;
 
-// Linterna Termica (Silueta Fisica)
-static lv_obj_t * w_torch = NULL;
-static lv_obj_t * torch_bar = NULL;
-static lv_obj_t * torch_lens = NULL;
-static lv_obj_t * lbl_torch_data = NULL;
-static float current_soc_temp = 35.0f;
-static bool thermal_throttle_active = false;
-static lv_obj_t * torch_canvas = NULL; 
-static lv_obj_t * torch_slider = NULL;
+// SALA DE CONTROL PANORAMICA (386x182, CANVAS 372x160)
+static lv_obj_t * w_kin         = NULL;
+static lv_obj_t * eb_canvas     = NULL;
+static lv_obj_t * w_kin_br[4]   = {NULL, NULL, NULL, NULL};
+static lv_obj_t * lbl_k_tag     = NULL;
+static lv_obj_t * lbl_kin_data  = NULL;
+static lv_obj_t * lbl_kin_steps = NULL;
+static int        last_tap_lx   = 186;
+static int        last_tap_ly   = 80;
 
-// PMU Fuel Cell Compacta
-static lv_obj_t * w_pmu = NULL;
-static lv_obj_t * box_pct = NULL;
-static lv_obj_t * lbl_pmu_pct = NULL;
-static lv_obj_t * line_dc_pos = NULL;
-static lv_obj_t * line_dc_neg = NULL;
-static lv_obj_t * line_wire = NULL;
-static lv_obj_t * obj_pulse = NULL;
-static lv_point_precise_t pts_pos[2];
-static lv_point_precise_t pts_neg[2];
-static lv_point_precise_t pts_wire[6]; 
-static float pulse_pos = 0.0;
+// Simbolos compartidos con ToolsEngine y ExoBoyEngine
+float current_soc_temp         = 35.0f;
+bool  thermal_throttle_active  = false;
+volatile bool req_haptic_flash = false;
+
+int hub_get_master_brightness() {
+    return (slider_batt != NULL) ? (int)lv_slider_get_value(slider_batt) : 255;
+}
 
 extern void init_carto_engine();
 extern void build_ui();
 extern void carto_loop_handler();
-extern bool hardware_back_router(); 
-extern void init_kin_engine(); 
+extern bool hardware_back_router();
 extern void actualizar_marcador_gps();
-volatile bool req_haptic_flash = false;
 
 struct ModuleData {
     const char* title;
     const char* description;
     void (*exec_cb)();
-    int id; 
+    int id;
 };
 
-void run_carto_module() { lv_scr_load(map_screen_ptr); }
-void run_net_hub_module() { 
-    if(scr_settings_main == NULL) {
-        init_settings_screens(); 
-    }
-    lv_scr_load(net_screen_ptr); 
+void run_carto_module()   { lv_scr_load(map_screen_ptr); }
+void run_net_hub_module() {
+    if (scr_settings_main == NULL) init_settings_screens();
+    lv_scr_load(net_screen_ptr);
 }
+void run_tools_module()   { open_tools_menu(); }
 
-ModuleData mod_carto = {"CARTOGRAFIA", "", run_carto_module, 1};
-ModuleData mod_net_hub = {"REDES RF", "", run_net_hub_module, 2};
+ModuleData mod_carto   = {"CARTOGRAFIA", "", run_carto_module,   1};
+ModuleData mod_net_hub = {"REDES RF",    "", run_net_hub_module, 2};
+ModuleData mod_campo   = {"CAMPO",       "", run_tools_module,   4};
 
 // =====================================================================
-// LOGICA DE EXCLUSION ESTRICTA DE RADIOS + LORA INDEPENDIENTE + BLINK AP
+// CALLBACKS INTERACTIVOS DEL HUB Y SALA DE CONTROL
+// =====================================================================
+static void set_runner_context(RunnerContext ctx) {
+    runner_ctx       = ctx;
+    runner_ctx_ts    = millis();
+    req_haptic_flash = true;
+}
+
+static void open_clock_settings_cb() {
+    if (scr_settings_clock == NULL) init_settings_screens();
+    lv_scr_load(scr_settings_clock);
+}
+
+static void hub_clock_click_cb(lv_event_t * e) {
+    lv_obj_t * box = (lv_obj_t *)lv_event_get_target(e);
+    req_haptic_flash = true;
+    ui_morph_open(box, lv_color_hex(COL_LIME), open_clock_settings_cb);
+}
+
+static void capture_room_touch_coords() {
+    lv_indev_t * indev = lv_indev_active();
+    if (!indev) return;
+    lv_point_t pt;
+    lv_indev_get_point(indev, &pt);
+
+    lv_area_t area;
+    if (eb_canvas != NULL) {
+        lv_obj_get_coords(eb_canvas, &area);
+        last_tap_lx = (int)pt.x - (int)area.x1;
+        last_tap_ly = (int)pt.y - (int)area.y1;
+    } else if (w_kin != NULL) {
+        lv_obj_get_coords(w_kin, &area);
+        last_tap_lx = (int)pt.x - (int)area.x1 - 7;
+        last_tap_ly = (int)pt.y - (int)area.y1 - 16;
+    }
+}
+
+static void kin_chamber_cb(lv_event_t * e) {
+    lv_event_code_t code = lv_event_get_code(e);
+
+    if (code == LV_EVENT_PRESSED) {
+        capture_room_touch_coords();
+    } else if (code == LV_EVENT_SHORT_CLICKED) {
+        capture_room_touch_coords();
+        uint8_t act = exoboy_handle_tap(last_tap_lx, last_tap_ly);
+        switch (act) {
+            case EXO_ACT_CTX_AUTO: set_runner_context(CTX_AUTO); break;
+            case EXO_ACT_CTX_ODO:  set_runner_context(CTX_ODO);  break;
+            case EXO_ACT_CTX_PMU:  set_runner_context(CTX_PMU);  break;
+            case EXO_ACT_CTX_RF:   set_runner_context(CTX_RF);   break;
+            case EXO_ACT_TORCH_ON:
+            req_haptic_flash = true;
+                tools_launch_optic(OPTIC_WHITE);
+                break;
+            default:
+                req_haptic_flash = true;
+                break;
+        }
+        
+    } else if (code == LV_EVENT_LONG_PRESSED) {
+        capture_room_touch_coords();
+        req_haptic_flash = true;
+        if (exoboy_handle_long_press(last_tap_lx, last_tap_ly) == EXO_ACT_OPEN_TOOLS) {
+            open_tools_menu();
+        }
+    }
+}
+
+
+// =====================================================================
+// STRIP RF LIMPIO (SIN LADRILLOS SOLIDOS / ALTO CONTRASTE EN AMOLED)
 // =====================================================================
 static void style_radio_btn(int idx, bool active, uint32_t color_hex, const char* custom_txt) {
     if (btn_rad[idx] == NULL) return;
     lv_obj_t * lbl = lv_obj_get_child(btn_rad[idx], 0);
+    lv_obj_t * bar = lv_obj_get_child(btn_rad[idx], 1);
     if (lbl && custom_txt) lv_label_set_text(lbl, custom_txt);
 
     if (active) {
         lv_obj_set_style_bg_color(btn_rad[idx], lv_color_hex(color_hex), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(btn_rad[idx], 235, LV_PART_MAIN);
-        lv_obj_set_style_border_color(btn_rad[idx], lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-        lv_obj_set_style_shadow_color(btn_rad[idx], lv_color_hex(color_hex), LV_PART_MAIN);
-        lv_obj_set_style_shadow_width(btn_rad[idx], 10, LV_PART_MAIN);
-        if (lbl) lv_obj_set_style_text_color(lbl, lv_color_black(), LV_PART_MAIN);
-    } else {
-        lv_obj_set_style_bg_color(btn_rad[idx], lv_color_hex(0x0B1317), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(btn_rad[idx], 200, LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(btn_rad[idx], 26, LV_PART_MAIN);
         lv_obj_set_style_border_color(btn_rad[idx], lv_color_hex(color_hex), LV_PART_MAIN);
-        lv_obj_set_style_shadow_width(btn_rad[idx], 0, LV_PART_MAIN);
-        if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(color_hex), LV_PART_MAIN);
+        lv_obj_set_style_border_width(btn_rad[idx], 1, LV_PART_MAIN);
+        if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(COL_WHITE), LV_PART_MAIN);
+        if (bar) {
+            lv_obj_set_style_bg_color(bar, lv_color_hex(color_hex), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(bar, 255, LV_PART_MAIN);
+        }
+    } else {
+        lv_obj_set_style_bg_color(btn_rad[idx], lv_color_hex(COL_BLACK), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(btn_rad[idx], 255, LV_PART_MAIN);
+        lv_obj_set_style_border_color(btn_rad[idx], lv_color_hex(COL_CHROME), LV_PART_MAIN);
+        lv_obj_set_style_border_width(btn_rad[idx], 1, LV_PART_MAIN);
+        if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(COL_MUTED), LV_PART_MAIN);
+        if (bar) {
+            lv_obj_set_style_bg_color(bar, lv_color_hex(COL_CHROME), LV_PART_MAIN);
+            lv_obj_set_style_bg_opa(bar, 160, LV_PART_MAIN);
+        }
     }
 }
 
 static void update_radio_matrix_ui() {
-    // 0: BLE (Rastreador de Beacon)
     bool ble_on = net_ble_is_enabled();
     bool ble_lk = net_ble_is_linked();
-    style_radio_btn(0, ble_on, ble_lk ? 0x00FF41 : rad_colors[0], ble_lk ? "BLE OK" : "BLE");
+    style_radio_btn(0, ble_on, ble_lk ? COL_LIME : rad_colors[0], ble_lk ? "BLE OK" : "BLE");
 
-    // 1: WIFI (Escaner / Red Directa)
     bool wifi_on = net_wifi_is_connected();
     style_radio_btn(1, wifi_on, rad_colors[1], "WIFI");
 
-    // 2: LORA (Independiente en chip SX1262)
     bool lora_on = net_lora_is_enabled();
     style_radio_btn(2, lora_on, rad_colors[2], lora_on ? "LORA ON" : "LORA");
 
-    // 3: AP (Hotspot Auto-Enlace con parpadeo de negociacion y parpadeo de fallo SCAN!)
     if (wifi_on) {
         bool app_lk = net_hotspot_is_app_linked();
-        style_radio_btn(3, true, app_lk ? 0x00FF41 : rad_colors[3], app_lk ? "AP LINK" : "AP ON");
+        style_radio_btn(3, true, app_lk ? COL_LIME : rad_colors[3], app_lk ? "AP OK" : "AP ON");
     } else if (hotspot_bg_connecting || wifi_connecting) {
         style_radio_btn(3, ap_blink_phase, rad_colors[3], "LINK..");
     } else if (wifi_connection_failed) {
-        // Parpadea entre Rojo Hostil y Ambar indicando que al tocarlo abre el escaner de redes
-        uint32_t err_col = ap_blink_phase ? 0xFF003C : 0xFFB300;
+        uint32_t err_col = ap_blink_phase ? COL_RED : COL_YELLOW;
         style_radio_btn(3, ap_blink_phase, err_col, "SCAN!");
     } else {
         style_radio_btn(3, false, rad_colors[3], "AP");
@@ -179,178 +252,162 @@ static void radio_btn_event_cb(lv_event_t * e) {
 
     if (code == LV_EVENT_SHORT_CLICKED) {
         req_haptic_flash = true;
+        set_runner_context(CTX_RF);
 
-        if (idx == 0) { // BLE: Enciende el buscador de la beacon o lo apaga por completo
-            if (net_ble_is_enabled()) {
-                net_ble_set_enabled(false);
-            } else {
-                net_ble_set_enabled(true); // Apaga WiFi/AP internamente y arranca BLE
-            }
-        }
-        else if (idx == 1) { // WIFI: Si esta conectado lo apaga (y vuelve a BLE); si no, abre escaner
+        if (idx == 0) {
+            net_ble_set_enabled(!net_ble_is_enabled());
+        } else if (idx == 1) {
             if (net_wifi_is_connected() || wifi_connecting || hotspot_bg_connecting) {
                 net_disconnect_hotspot();
             } else {
                 net_open_hotspot_scanner_from_hub();
             }
-        }
-        else if (idx == 2) { // LORA: Conmutacion independiente (coexiste con BLE/WIFI/AP)
+        } else if (idx == 2) {
             net_lora_set_enabled(!net_lora_is_enabled());
-        }
-        else if (idx == 3) { // AP (Hotspot): Sustituto de Autoenlazar + Redireccion a Escaner
+        } else if (idx == 3) {
             if (wifi_connection_failed) {
-                // Estaba parpadeando SCAN! -> Lleva directo a la deteccion de redes
                 net_open_hotspot_scanner_from_hub();
             } else if (net_wifi_is_connected() || wifi_connecting || hotspot_bg_connecting) {
-                // Apaga Hotspot y activa automaticamente BLE
                 net_disconnect_hotspot();
             } else {
                 char ss[64];
-                if (net_has_saved_hotspot(ss, sizeof(ss))) {
-                    net_connect_saved_hotspot();
-                } else {
-                    // Sin red guardada -> Redirige automaticamente a la deteccion de redes
-                    net_open_hotspot_scanner_from_hub();
-                }
+                if (net_has_saved_hotspot(ss, sizeof(ss))) net_connect_saved_hotspot();
+                else net_open_hotspot_scanner_from_hub();
             }
         }
         update_radio_matrix_ui();
-    }
-    else if (code == LV_EVENT_LONG_PRESSED) {
+        exoboy_inspect_station(EXO_ST_RF);
+    } else if (code == LV_EVENT_LONG_PRESSED) {
         req_haptic_flash = true;
         if (scr_settings_main == NULL) init_settings_screens();
 
-        if (idx == 0) {
-            net_open_sub_from_hub(scr_settings_bt);
-        } else if (idx == 1) {
-            net_open_hotspot_scanner_from_hub();
-        } else if (idx == 2) {
-            lv_scr_load(net_screen_ptr);
-        } else if (idx == 3) {
-            net_open_sub_from_hub(scr_settings_hotspot);
-        }
+        if (idx == 0)      net_open_sub_from_hub(scr_settings_bt);
+        else if (idx == 1) net_open_hotspot_scanner_from_hub();
+        else if (idx == 2) lv_scr_load(net_screen_ptr);
+        else if (idx == 3) net_open_sub_from_hub(scr_settings_hotspot);
     }
 }
 
-static void btn_shadow_anim_cb(void * var, int32_t v) {
-    lv_obj_set_style_shadow_width((lv_obj_t *)var, v, LV_PART_MAIN);
-}
-
+// =====================================================================
+// MODULOS DE ACCION (5 BOTONES COMPLETOS, CROMO NEUTRO, INVERSION AL TOCAR)
+// =====================================================================
 void hub_module_event_cb(lv_event_t * e) {
     lv_event_code_t code = lv_event_get_code(e);
-    lv_obj_t * btn = (lv_obj_t *)lv_event_get_target(e); 
-    lv_obj_t * bg = lv_obj_get_child(btn, 0); 
+    lv_obj_t * btn = (lv_obj_t *)lv_event_get_target(e);
+    lv_obj_t * tag = lv_obj_get_child(btn, 0);
+    lv_obj_t * lbl = lv_obj_get_child(btn, 1);
     ModuleData * mod = (ModuleData *)lv_event_get_user_data(e);
 
     if (code == LV_EVENT_PRESSED) {
-        lv_obj_set_style_bg_opa(bg, 255, LV_PART_MAIN); 
-    }
-    else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        lv_obj_set_style_bg_opa(bg, 0, LV_PART_MAIN); 
-    }
-    else if (code == LV_EVENT_LONG_PRESSED) {
-        req_haptic_flash = true; 
-    }
-    else if (code == LV_EVENT_SHORT_CLICKED) {
-        if (mod->exec_cb != NULL) {
-            mod->exec_cb();
+        lv_color_t accent = lv_obj_get_style_bg_color(tag, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(btn, accent, LV_PART_MAIN);
+        lv_obj_set_style_border_color(btn, accent, LV_PART_MAIN);
+        if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        lv_obj_set_style_bg_color(btn, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+        lv_obj_set_style_border_color(btn, lv_color_hex(COL_CHROME), LV_PART_MAIN);
+        if (lbl) lv_obj_set_style_text_color(lbl, lv_color_hex(COL_WHITE), LV_PART_MAIN);
+    } else if (code == LV_EVENT_LONG_PRESSED) {
+        req_haptic_flash = true;
+    } else if (code == LV_EVENT_SHORT_CLICKED) {
+        req_haptic_flash = true;
+        if (mod && mod->exec_cb != NULL) {
+            lv_color_t accent = lv_obj_get_style_bg_color(tag, LV_PART_MAIN);
+            ui_morph_open(btn, accent, mod->exec_cb);
         }
     }
 }
 
-lv_obj_t * create_exoned_btn(lv_obj_t * parent, const char * id_str, const char * text, ModuleData * mod_data, uint32_t color_hex) {
+lv_obj_t * create_exoned_btn(lv_obj_t * parent, int x, int y, int w, int h,
+                             const char * id_str, const char * text,
+                             ModuleData * mod_data, uint32_t accent_hex, bool compact_font) {
     lv_obj_t * btn = lv_obj_create(parent);
-    lv_obj_set_size(btn, 155, 62); 
-    lv_obj_set_style_bg_opa(btn, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(btn, 0, LV_PART_MAIN);
+    lv_obj_set_size(btn, w, h);
+    lv_obj_set_pos(btn, x, y);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(btn, 255, LV_PART_MAIN);
+    lv_obj_set_style_border_color(btn, lv_color_hex(COL_CHROME), LV_PART_MAIN);
+    lv_obj_set_style_border_width(btn, 1, LV_PART_MAIN);
+    lv_obj_set_style_radius(btn, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_all(btn, 0, LV_PART_MAIN);
     lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t * bg = lv_obj_create(btn);
-    lv_obj_set_size(bg, 155, 62);
-    lv_obj_center(bg);
-    lv_obj_set_style_bg_color(bg, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(bg, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_width(bg, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(bg, 0, LV_PART_MAIN);
-    lv_obj_clear_flag(bg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t * tag = lv_obj_create(btn);
+    lv_obj_set_size(tag, 34, 14);
+    lv_obj_set_pos(tag, 0, 0);
+    lv_obj_set_style_bg_color(tag, lv_color_hex(accent_hex), LV_PART_MAIN);
+    lv_obj_set_style_border_width(tag, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(tag, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_all(tag, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(tag, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_clear_flag(tag, LV_OBJ_FLAG_SCROLLABLE);
 
-    lv_obj_t * br_tl = lv_obj_create(btn);
-    lv_obj_set_size(br_tl, 15, 15);
-    lv_obj_align(br_tl, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_set_style_bg_opa(br_tl, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_color(br_tl, lv_color_hex(color_hex), LV_PART_MAIN);
-    lv_obj_set_style_border_width(br_tl, 3, LV_PART_MAIN); 
-    lv_obj_set_style_border_side(br_tl, (lv_border_side_t)(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT), LV_PART_MAIN);
-    lv_obj_set_style_radius(br_tl, 0, LV_PART_MAIN);
-    lv_obj_clear_flag(br_tl, LV_OBJ_FLAG_CLICKABLE);
-
-    lv_obj_t * br_br = lv_obj_create(btn);
-    lv_obj_set_size(br_br, 15, 15);
-    lv_obj_align(br_br, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    lv_obj_set_style_bg_opa(br_br, 0, LV_PART_MAIN);
-    lv_obj_set_style_border_color(br_br, lv_color_hex(color_hex), LV_PART_MAIN);
-    lv_obj_set_style_border_width(br_br, 3, LV_PART_MAIN);
-    lv_obj_set_style_border_side(br_br, (lv_border_side_t)(LV_BORDER_SIDE_BOTTOM | LV_BORDER_SIDE_RIGHT), LV_PART_MAIN);
-    lv_obj_set_style_radius(br_br, 0, LV_PART_MAIN);
-    lv_obj_clear_flag(br_br, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t * lbl_id = lv_label_create(tag);
+    lv_label_set_text(lbl_id, id_str);
+    lv_obj_set_style_text_color(lbl_id, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+    lv_obj_set_style_text_font(lbl_id, &lv_font_montserrat_10, LV_PART_MAIN);
+    lv_obj_center(lbl_id);
 
     lv_obj_t * lbl = lv_label_create(btn);
-    char fmt[64];
-    sprintf(fmt, "[%s] %s", id_str, text);
-    lv_label_set_text(lbl, fmt);
-    lv_obj_set_style_text_color(lbl, lv_color_hex(color_hex), LV_PART_MAIN);
-    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_20, LV_PART_MAIN); 
-    lv_obj_align(lbl, LV_ALIGN_CENTER, 0, 0);
-
-    lv_obj_set_style_shadow_color(lbl, lv_color_hex(color_hex), LV_PART_MAIN);
-    lv_anim_t a;
-    lv_anim_init(&a);
-    lv_anim_set_var(&a, lbl);
-    lv_anim_set_values(&a, 0, 15); 
-    lv_anim_set_time(&a, 600 + random(0, 400)); 
-    lv_anim_set_playback_time(&a, 600 + random(0, 400));
-    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-    lv_anim_set_exec_cb(&a, btn_shadow_anim_cb);
-    lv_anim_start(&a);
+    lv_label_set_text(lbl, text);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(COL_WHITE), LV_PART_MAIN);
+    lv_obj_set_style_text_font(lbl, compact_font ? &lv_font_montserrat_14 : &lv_font_montserrat_16, LV_PART_MAIN);
+    lv_obj_set_style_text_letter_space(lbl, 1, LV_PART_MAIN);
+    lv_obj_align(lbl, LV_ALIGN_BOTTOM_LEFT, 8, -6);
 
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_ext_click_area(btn, 10); 
+    lv_obj_set_ext_click_area(btn, 5);
     lv_obj_add_event_cb(btn, hub_module_event_cb, LV_EVENT_ALL, mod_data);
-    
+
+    ui_attach_press_feel(btn);
     return btn;
 }
 
-lv_obj_t * create_neon_slider(lv_obj_t * parent, const char * label_str, int y_pos, uint32_t color) {
+lv_obj_t * create_funnel_slider(lv_obj_t * parent, const char * label_str,
+                                int x_left, int total_w, int y_pos,
+                                uint32_t color, lv_obj_t ** out_val_lbl) {
     lv_obj_t * lbl = lv_label_create(parent);
     lv_label_set_text(lbl, label_str);
-    lv_obj_set_style_text_color(lbl, lv_color_hex(color), LV_PART_MAIN);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(COL_MUTED), LV_PART_MAIN);
     lv_obj_set_style_text_font(lbl, &lv_font_montserrat_12, LV_PART_MAIN);
-    lv_obj_set_pos(lbl, 10, y_pos - 1); 
+    lv_obj_set_style_text_letter_space(lbl, 1, LV_PART_MAIN);
+    lv_obj_set_pos(lbl, x_left, y_pos - 1);
+
+    int sl_x = x_left + 40;
+    int sl_w = total_w - 88;
 
     lv_obj_t * slider = lv_slider_create(parent);
-    lv_obj_set_size(slider, 290, 14); 
-    lv_obj_set_pos(slider, 65, y_pos - 3); 
-    
-    lv_obj_set_style_bg_color(slider, lv_color_hex(0x061A1E), LV_PART_MAIN);
-    lv_obj_set_style_border_color(slider, lv_color_hex(color), LV_PART_MAIN);
+    lv_obj_set_size(slider, sl_w, 12);
+    lv_obj_set_pos(slider, sl_x, y_pos);
+
+    lv_obj_set_style_bg_color(slider, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+    lv_obj_set_style_border_color(slider, lv_color_hex(COL_CHROME), LV_PART_MAIN);
     lv_obj_set_style_border_width(slider, 1, LV_PART_MAIN);
-    lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_MAIN);
+    lv_obj_set_style_radius(slider, 0, LV_PART_MAIN);
 
     lv_obj_set_style_bg_color(slider, lv_color_hex(color), LV_PART_INDICATOR);
-    lv_obj_set_style_radius(slider, LV_RADIUS_CIRCLE, LV_PART_INDICATOR);
-    lv_obj_set_style_shadow_color(slider, lv_color_hex(color), LV_PART_INDICATOR);
-    lv_obj_set_style_shadow_width(slider, 8, LV_PART_INDICATOR); 
+    lv_obj_set_style_bg_opa(slider, 225, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(slider, 0, LV_PART_INDICATOR);
 
-    lv_obj_set_style_bg_color(slider, lv_color_hex(0xFFFFFF), LV_PART_KNOB);
-    lv_obj_set_style_border_color(slider, lv_color_hex(color), LV_PART_KNOB);
-    lv_obj_set_style_border_width(slider, 2, LV_PART_KNOB);
-    lv_obj_set_style_pad_all(slider, 6, LV_PART_KNOB); 
-    lv_obj_set_style_radius(slider, 3, LV_PART_KNOB); 
+    lv_obj_set_style_bg_color(slider, lv_color_hex(COL_WHITE), LV_PART_KNOB);
+    lv_obj_set_style_border_color(slider, lv_color_hex(COL_BLACK), LV_PART_KNOB);
+    lv_obj_set_style_border_width(slider, 1, LV_PART_KNOB);
+    lv_obj_set_style_pad_hor(slider, 2, LV_PART_KNOB);
+    lv_obj_set_style_pad_ver(slider, 4, LV_PART_KNOB);
+    lv_obj_set_style_radius(slider, 0, LV_PART_KNOB);
 
-    lv_obj_set_ext_click_area(slider, 15); 
+    lv_obj_set_ext_click_area(slider, 14);
     lv_slider_set_value(slider, 50, LV_ANIM_OFF);
-    
+
+    lv_obj_t * val = lv_label_create(parent);
+    lv_label_set_text(val, "100%");
+    lv_obj_set_style_text_color(val, lv_color_hex(COL_WHITE), LV_PART_MAIN);
+    lv_obj_set_style_text_font(val, &lv_font_montserrat_12, LV_PART_MAIN);
+    lv_obj_set_size(val, 44, 16);
+    lv_obj_set_style_text_align(val, LV_TEXT_ALIGN_RIGHT, LV_PART_MAIN);
+    lv_obj_set_pos(val, x_left + total_w - 44, y_pos - 1);
+    if (out_val_lbl) *out_val_lbl = val;
+
     return slider;
 }
 
@@ -362,95 +419,66 @@ void global_back_router() {
         return;
     }
 
-    if (torch_canvas != NULL) {
-        lv_obj_del(torch_canvas);
-        torch_canvas = NULL;
-        instance.setBrightness((int)lv_slider_get_value(slider_batt));
-        return; 
-    }
+    if (tools_back_router()) return;
 
     lv_obj_t * current_scr = lv_scr_act();
-    
-    if (current_scr == scr_screensaver) return; 
-    
+    if (current_scr == scr_screensaver) return;
+
     if (current_scr == scr_selector) {
+        ui_morph_clear_stack();
         arrancar_motor_exnd(get_current_aw_index());
         lv_scr_load(scr_screensaver);
-    } else if (scr_vision_menu != NULL && current_scr == scr_vision_menu) {
+        ui_morph_play_close();
+        return;
+    }
+
+    bool handled = false;
+    if (scr_vision_menu != NULL && current_scr == scr_vision_menu) {
         lv_scr_load(scr_selector);
+        handled = true;
     } else {
         extern bool vision_back_router();
-        if (vision_back_router()) return;
-        if (hardware_back_router()) return;
-        if (network_back_router()) return;
-        if (settings_back_router()) return;
-        lv_scr_load(scr_selector);
-    }
-}
-
-// =====================================================================
-// RUTINAS DE LA LINTERNA TERMICA (TOP LAYER)
-// =====================================================================
-static void torch_slider_cb(lv_event_t * e) {
-    lv_obj_t * slider = (lv_obj_t *)lv_event_get_target(e);
-    int brt = (int)lv_slider_get_value(slider);
-    instance.setBrightness(brt);
-}
-
-static void torch_gesture_cb(lv_event_t * e) {
-    lv_event_code_t code = lv_event_get_code(e);
-    if (code == LV_EVENT_GESTURE) {
-        lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_get_act());
-        if (dir == LV_DIR_BOTTOM) {
-            if (torch_canvas != NULL) {
-                lv_obj_del(torch_canvas);
-                torch_canvas = NULL;
-                instance.setBrightness((int)lv_slider_get_value(slider_batt));
-            }
+        if      (vision_back_router())   handled = true;
+        else if (hardware_back_router()) handled = true;
+        else if (network_back_router())  handled = true;
+        else if (settings_back_router()) handled = true;
+        else {
+            lv_scr_load(scr_selector);
+            handled = true;
         }
     }
-}
 
-static void torch_click_cb(lv_event_t * e) {
-    if (torch_canvas != NULL) return; 
-
-    torch_canvas = lv_obj_create(lv_layer_top());
-    lv_obj_set_size(torch_canvas, LV_PCT(100), LV_PCT(100));
-    lv_obj_set_style_bg_color(torch_canvas, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(torch_canvas, 255, LV_PART_MAIN);
-    lv_obj_set_style_border_width(torch_canvas, 0, LV_PART_MAIN);
-    lv_obj_set_style_radius(torch_canvas, 0, LV_PART_MAIN);
-    lv_obj_clear_flag(torch_canvas, LV_OBJ_FLAG_SCROLLABLE);
-
-    int start_brt = 255;
-    if (thermal_throttle_active) {
-        start_brt = 128; 
-        lv_obj_t * warn_lbl = lv_label_create(torch_canvas);
-        char warn_buf[32];
-        sprintf(warn_buf, "THERMAL THROTTLE\n%.1f C", current_soc_temp);
-        lv_label_set_text(warn_lbl, warn_buf);
-        lv_obj_set_style_text_color(warn_lbl, lv_color_hex(0x999999), LV_PART_MAIN); 
-        lv_obj_set_style_text_font(warn_lbl, &lv_font_montserrat_20, LV_PART_MAIN);
-        lv_obj_set_style_text_align(warn_lbl, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_obj_align(warn_lbl, LV_ALIGN_CENTER, 0, -40);
+    if (handled && lv_scr_act() != current_scr) {
+        ui_morph_play_close();
     }
-    
-    instance.setBrightness(start_brt);
-
-    torch_slider = lv_slider_create(torch_canvas);
-    lv_obj_set_size(torch_slider, 300, 30);
-    lv_obj_align(torch_slider, LV_ALIGN_BOTTOM_MID, 0, -50);
-    lv_slider_set_range(torch_slider, 10, 255);
-    lv_slider_set_value(torch_slider, start_brt, LV_ANIM_OFF);
-    
-    lv_obj_set_style_bg_color(torch_slider, lv_color_hex(0xCCCCCC), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(torch_slider, lv_color_hex(0x333333), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(torch_slider, lv_color_hex(0x000000), LV_PART_KNOB);
-    lv_obj_set_style_pad_all(torch_slider, 8, LV_PART_KNOB);
-
-    lv_obj_add_event_cb(torch_slider, torch_slider_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_event_cb(torch_canvas, torch_gesture_cb, LV_EVENT_GESTURE, NULL);
 }
+
+
+static lv_obj_t * make_rule(lv_obj_t * parent, int x, int y, int w, int h, uint32_t col, lv_opa_t opa = 255) {
+    lv_obj_t * r = lv_obj_create(parent);
+    lv_obj_set_size(r, w, h);
+    lv_obj_set_pos(r, x, y);
+    lv_obj_set_style_bg_color(r, lv_color_hex(col), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(r, opa, LV_PART_MAIN);
+    lv_obj_set_style_border_width(r, 0, LV_PART_MAIN);
+    lv_obj_set_style_radius(r, 0, LV_PART_MAIN);
+    lv_obj_clear_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    return r;
+}
+
+static volatile bool gpio0_click_pending = false;
+
+#if defined(ESP_PLATFORM) && !defined(SIMULATOR)
+static volatile TickType_t gpio0_last_isr_tick = 0;
+
+static void IRAM_ATTR gpio0_isr() {
+    TickType_t now = xTaskGetTickCountFromISR();
+    if ((now - gpio0_last_isr_tick) >= pdMS_TO_TICKS(250)) {
+        gpio0_last_isr_tick = now;
+        gpio0_click_pending = true;
+    }
+}
+#endif
 
 // ---------------------------------------------------------------------
 // KERNEL SETUP
@@ -458,857 +486,632 @@ static void torch_click_cb(lv_event_t * e) {
 void setup() {
     Serial.begin(115200);
     pinMode(0, INPUT_PULLUP);
-
-    // --- HABILITACION DE HARDWARE DMA ---
+#if defined(ESP_PLATFORM) && !defined(SIMULATOR)
+    attachInterrupt(digitalPinToInterrupt(0), gpio0_isr, FALLING);
+#endif
     instance.setDisplayParams(true, false);
 
     if (!instance.begin()) { while (1) delay(100); }
     instance.setBrightness(255);
-    delay(500); 
+    delay(500);
 
     GPSSerial.setRxBufferSize(1024);
     GPSSerial.begin(38400, SERIAL_8N1, 44, 43);
 
-    // -----------------------------------------------------------------
-    // LVGL ARRANCARA CON LOS 3.6 MB RESTANTES
-    // -----------------------------------------------------------------
     beginLvglHelper(instance);
     lvgl_mutex = xSemaphoreCreateRecursiveMutex();
-    i2c_mutex = xSemaphoreCreateMutex(); // <--- AGREGA ESTA LÍNEA
+    i2c_mutex  = xSemaphoreCreateMutex();
 
-    init_pmu(); 
+    init_pmu();
     init_time_engine();
-    init_kin_engine(); 
+    init_kin_engine();
+    init_tools_engine();
 
     if (!sd.begin(21, SD_SCK_MHZ(40))) Serial.println("[!] SD Fallo en Overclock a 40MHz.");
 
-    init_carto_engine(); 
-    
-    if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
-        build_ui(); 
-        map_screen_ptr = lv_scr_act(); 
-        build_network_ui(); 
+    init_carto_engine();
+    init_exoboy_engine();
 
+
+
+    if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
+        build_ui();
+        map_screen_ptr = lv_scr_act();
+        build_network_ui();
+
+        // =============================================================
+        // HUB EN EMBUDO: SALA PANORAMICA + DECK COMPLETO (410x502 AMOLED)
+        // =============================================================
         scr_selector = lv_obj_create(NULL);
-        lv_obj_set_style_bg_color(scr_selector, lv_color_hex(0x02080A), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(scr_selector, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(scr_selector, 255, LV_PART_MAIN);
         lv_obj_clear_flag(scr_selector, LV_OBJ_FLAG_SCROLLABLE);
 
-        for(int x = 10; x < 400; x += 40) {
-            for(int y = 15; y < 415; y += 40) {
-                lv_obj_t * dot = lv_obj_create(scr_selector);
-                lv_obj_set_size(dot, 2, 2);
-                lv_obj_set_pos(dot, x, y);
-                lv_obj_set_style_bg_color(dot, lv_color_hex(0x00E5FF), LV_PART_MAIN);
-                lv_obj_set_style_bg_opa(dot, 80, LV_PART_MAIN); 
-                lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-                lv_obj_set_style_border_width(dot, 0, LV_PART_MAIN);
-            }
-        }
-
-        // 1. COLUMNA IZQUIERDA (X=8, Y=14, H=396 -> 5 botones de 62px con 18px de aire vertical)
-        lv_obj_t * col_left = lv_obj_create(scr_selector);
-        lv_obj_set_size(col_left, 160, 396); 
-        lv_obj_set_pos(col_left, 8, 14);
-        lv_obj_set_style_bg_opa(col_left, 0, LV_PART_MAIN);
-        lv_obj_set_style_border_width(col_left, 0, LV_PART_MAIN);
-        lv_obj_set_style_pad_all(col_left, 0, LV_PART_MAIN);
-        lv_obj_set_flex_flow(col_left, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_style_pad_row(col_left, 18, LV_PART_MAIN);
-        lv_obj_clear_flag(col_left, LV_OBJ_FLAG_SCROLLABLE);
-
-        create_exoned_btn(col_left, "A01", "GNSS LINK", &mod_carto, 0x00E5FF);
-        create_exoned_btn(col_left, "A02", "REDES RF", &mod_net_hub, 0x00E5FF);
-
-        // --- BOTON V01: GESTOR DE VISION ---
-        ModuleData* mod_vision = new ModuleData{"VISION", "", [](){ 
-            extern void build_vision_menu();
-            build_vision_menu();
-            lv_scr_load(scr_vision_menu); 
-        }, 3};
-        create_exoned_btn(col_left, "V01", "VISION", mod_vision, 0x00FF41);
-
-        // --- BOTON T01: RELOJ Y TIEMPO ---
-        ModuleData* mod_clock = new ModuleData{"RELOJ", "", [](){ 
-            if(scr_settings_clock == NULL) init_settings_screens();
-            lv_scr_load(scr_settings_clock); 
-        }, 4};
-        create_exoned_btn(col_left, "T01", "RELOJ", mod_clock, 0xFF005C);
-
-        // --- BOTON S01: AJUSTES ---
-        ModuleData* mod_settings = new ModuleData{"AJUSTES", "", [](){ 
-            if(scr_settings_main == NULL) init_settings_screens();
-            lv_scr_load(scr_settings_main); 
-        }, 5};
-        create_exoned_btn(col_left, "S01", "AJUSTES", mod_settings, 0xFF8C00);
-
-        // 2. RACK DERECHO (X=174, Y=14, W=228, H=396 -> 26px de aire vertical entre bloques)
-        lv_obj_t * rack_right = lv_obj_create(scr_selector);
-        lv_obj_set_size(rack_right, 228, 396); 
-        lv_obj_set_pos(rack_right, 174, 14);
-        lv_obj_set_style_bg_opa(rack_right, 0, LV_PART_MAIN);
-        lv_obj_set_style_border_width(rack_right, 0, LV_PART_MAIN);
-        lv_obj_set_style_pad_all(rack_right, 0, LV_PART_MAIN);
-        lv_obj_clear_flag(rack_right, LV_OBJ_FLAG_SCROLLABLE);
-
-        // --- BLOQUE 1 (Y=0..64): RELOJ DIGITAL TACTICO + TELEMETRIA ---
-        lv_obj_t * box_clk = lv_obj_create(rack_right);
-        lv_obj_set_size(box_clk, 224, 64);
-        lv_obj_set_pos(box_clk, 0, 0);
-        lv_obj_set_style_bg_color(box_clk, lv_color_hex(0x051418), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(box_clk, 200, LV_PART_MAIN);
-        lv_obj_set_style_border_color(box_clk, lv_color_hex(0x00E5FF), LV_PART_MAIN);
-        lv_obj_set_style_border_width(box_clk, 1, LV_PART_MAIN);
-        lv_obj_set_style_radius(box_clk, 4, LV_PART_MAIN);
+        // --- ZONA A (Y=6..62, X=68..342): RELOJ CENTRADO CLICABLE ---
+        lv_obj_t * box_clk = lv_obj_create(scr_selector);
+        lv_obj_set_size(box_clk, 274, 56);
+        lv_obj_set_pos(box_clk, 68, 6);
+        lv_obj_set_style_bg_opa(box_clk, 0, LV_PART_MAIN);
+        lv_obj_set_style_border_width(box_clk, 0, LV_PART_MAIN);
         lv_obj_set_style_pad_all(box_clk, 0, LV_PART_MAIN);
         lv_obj_clear_flag(box_clk, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(box_clk, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(box_clk, hub_clock_click_cb, LV_EVENT_CLICKED, NULL);
+
+        make_rule(box_clk, 38, 0, 198, 2, COL_LIME);
 
         lbl_hub_clock = lv_label_create(box_clk);
-        lv_label_set_text(lbl_hub_clock, "12:00:00");
-        lv_obj_set_style_text_color(lbl_hub_clock, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
+        lv_label_set_text(lbl_hub_clock, "00:00:00");
+        lv_obj_set_style_text_color(lbl_hub_clock, lv_color_hex(COL_WHITE), LV_PART_MAIN);
         lv_obj_set_style_text_font(lbl_hub_clock, &lv_font_montserrat_28, LV_PART_MAIN);
-        lv_obj_align(lbl_hub_clock, LV_ALIGN_TOP_MID, 0, 5);
+        lv_obj_set_style_text_letter_space(lbl_hub_clock, 2, LV_PART_MAIN);
+        lv_obj_align(lbl_hub_clock, LV_ALIGN_TOP_MID, 0, 4);
+
+        make_rule(box_clk, 24, 36, 226, 1, COL_CHROME);
+
+        tag_time_src = lv_obj_create(box_clk);
+        lv_obj_set_size(tag_time_src, 44, 15);
+        lv_obj_set_pos(tag_time_src, 66, 40);
+        lv_obj_set_style_bg_color(tag_time_src, lv_color_hex(COL_CHROME), LV_PART_MAIN);
+        lv_obj_set_style_border_width(tag_time_src, 0, LV_PART_MAIN);
+        lv_obj_set_style_radius(tag_time_src, 0, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(tag_time_src, 0, LV_PART_MAIN);
+        lv_obj_clear_flag(tag_time_src, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_clear_flag(tag_time_src, LV_OBJ_FLAG_SCROLLABLE);
+
+        lbl_time_src = lv_label_create(tag_time_src);
+        lv_label_set_text(lbl_time_src, "RTC");
+        lv_obj_set_style_text_color(lbl_time_src, lv_color_hex(COL_WHITE), LV_PART_MAIN);
+        lv_obj_set_style_text_font(lbl_time_src, &lv_font_montserrat_10, LV_PART_MAIN);
+        lv_obj_center(lbl_time_src);
 
         lbl_hub_sub = lv_label_create(box_clk);
-        lv_label_set_text(lbl_hub_sub, "RTC | SATS:00 | BLE");
-        lv_obj_set_style_text_color(lbl_hub_sub, lv_color_hex(0x00FF41), LV_PART_MAIN);
+        lv_label_set_text(lbl_hub_sub, "SATS:00");
+        lv_obj_set_style_text_color(lbl_hub_sub, lv_color_hex(COL_MUTED), LV_PART_MAIN);
         lv_obj_set_style_text_font(lbl_hub_sub, &lv_font_montserrat_12, LV_PART_MAIN);
-        lv_obj_align(lbl_hub_sub, LV_ALIGN_BOTTOM_MID, 0, -5);
+        lv_obj_set_style_text_letter_space(lbl_hub_sub, 1, LV_PART_MAIN);
+        lv_obj_set_pos(lbl_hub_sub, 120, 41);
 
-        // --- BLOQUE 2 (Y=90..194): MATRIZ 2x2 DE RADIOS (26px debajo del reloj) ---
+        // --- ZONA B (X=12..398, Y=66..288): SALA PANORAMICA AMPLIADA (386x222) ---
+        w_kin = lv_obj_create(scr_selector);
+        lv_obj_set_size(w_kin, 386, 222);
+        lv_obj_set_pos(w_kin, 12, 66);
+        lv_obj_set_style_bg_color(w_kin, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+        lv_obj_set_style_border_width(w_kin, 0, LV_PART_MAIN);
+        lv_obj_set_style_pad_all(w_kin, 0, LV_PART_MAIN);
+        lv_obj_clear_flag(w_kin, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(w_kin, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(w_kin, kin_chamber_cb, LV_EVENT_ALL, NULL);
+
+        lv_align_t br_align[4] = {LV_ALIGN_TOP_LEFT, LV_ALIGN_TOP_RIGHT, LV_ALIGN_BOTTOM_LEFT, LV_ALIGN_BOTTOM_RIGHT};
+        lv_border_side_t br_side[4] = {
+            (lv_border_side_t)(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_LEFT),
+            (lv_border_side_t)(LV_BORDER_SIDE_TOP | LV_BORDER_SIDE_RIGHT),
+            (lv_border_side_t)(LV_BORDER_SIDE_BOTTOM | LV_BORDER_SIDE_LEFT),
+            (lv_border_side_t)(LV_BORDER_SIDE_BOTTOM | LV_BORDER_SIDE_RIGHT)
+        };
         for (int i = 0; i < 4; i++) {
-            int col = i % 2;
-            int row = i / 2;
-            btn_rad[i] = lv_obj_create(rack_right);
-            lv_obj_set_size(btn_rad[i], 105, 44);
-            lv_obj_set_pos(btn_rad[i], col * 119, 90 + (row * 60));
-            lv_obj_set_style_border_width(btn_rad[i], 2, LV_PART_MAIN);
-            lv_obj_set_style_radius(btn_rad[i], 4, LV_PART_MAIN);
+            w_kin_br[i] = lv_obj_create(w_kin);
+            lv_obj_set_size(w_kin_br[i], 10, 10);
+            lv_obj_align(w_kin_br[i], br_align[i], 0, 0);
+            lv_obj_set_style_bg_opa(w_kin_br[i], 0, LV_PART_MAIN);
+            lv_obj_set_style_border_color(w_kin_br[i], lv_color_hex(COL_CHROME), LV_PART_MAIN);
+            lv_obj_set_style_border_width(w_kin_br[i], 2, LV_PART_MAIN);
+            lv_obj_set_style_border_side(w_kin_br[i], br_side[i], LV_PART_MAIN);
+            lv_obj_set_style_radius(w_kin_br[i], 0, LV_PART_MAIN);
+            lv_obj_clear_flag(w_kin_br[i], LV_OBJ_FLAG_CLICKABLE);
+        }
+
+        // Adjunta el framebuffer panoramico 372x200 de ExoBoy (pos 7, 16)
+        eb_canvas = exoboy_attach_widget(w_kin);
+
+        lbl_k_tag = lv_label_create(w_kin);
+        lv_label_set_text(lbl_k_tag, "QUIETO");
+        lv_obj_set_style_text_color(lbl_k_tag, lv_color_hex(COL_MUTED), LV_PART_MAIN);
+        lv_obj_set_style_text_font(lbl_k_tag, &lv_font_montserrat_10, LV_PART_MAIN);
+        lv_obj_set_pos(lbl_k_tag, 13, 2);
+        lv_obj_clear_flag(lbl_k_tag, LV_OBJ_FLAG_CLICKABLE);
+
+        lbl_kin_data = lv_label_create(w_kin);
+        lv_label_set_text(lbl_kin_data, "TODO EN ORDEN");
+        lv_obj_set_style_text_color(lbl_kin_data, lv_color_hex(COL_MUTED), LV_PART_MAIN);
+        lv_obj_set_style_text_font(lbl_kin_data, &lv_font_montserrat_10, LV_PART_MAIN);
+        lv_obj_set_style_text_letter_space(lbl_kin_data, 1, LV_PART_MAIN);
+        lv_obj_align(lbl_kin_data, LV_ALIGN_TOP_MID, 0, 2);
+        lv_obj_clear_flag(lbl_kin_data, LV_OBJ_FLAG_CLICKABLE);
+
+        lbl_kin_steps = lv_label_create(w_kin);
+        lv_label_set_text(lbl_kin_steps, "ANTITOQUE: ON");
+        lv_obj_set_style_text_color(lbl_kin_steps, lv_color_hex(COL_MUTED), LV_PART_MAIN);
+        lv_obj_set_style_text_font(lbl_kin_steps, &lv_font_montserrat_10, LV_PART_MAIN);
+        lv_obj_align(lbl_kin_steps, LV_ALIGN_TOP_RIGHT, -13, 2);
+        lv_obj_clear_flag(lbl_kin_steps, LV_OBJ_FLAG_CLICKABLE);
+
+        // --- ZONA C: STRIP HORIZONTAL DE 4 RADIOS RF (Y=294..328) ---
+        for (int i = 0; i < 4; i++) {
+            btn_rad[i] = lv_obj_create(scr_selector);
+            lv_obj_set_size(btn_rad[i], 92, 34);
+            lv_obj_set_pos(btn_rad[i], 12 + (i * 98), 294);
+            lv_obj_set_style_border_width(btn_rad[i], 1, LV_PART_MAIN);
+            lv_obj_set_style_radius(btn_rad[i], 0, LV_PART_MAIN);
             lv_obj_set_style_pad_all(btn_rad[i], 0, LV_PART_MAIN);
             lv_obj_clear_flag(btn_rad[i], LV_OBJ_FLAG_SCROLLABLE);
             lv_obj_add_flag(btn_rad[i], LV_OBJ_FLAG_CLICKABLE);
 
             lv_obj_t * lbl_r = lv_label_create(btn_rad[i]);
             lv_label_set_text(lbl_r, rad_names[i]);
-            lv_obj_set_style_text_font(lbl_r, &lv_font_montserrat_16, LV_PART_MAIN);
-            lv_obj_center(lbl_r);
+            lv_obj_set_style_text_font(lbl_r, &lv_font_montserrat_14, LV_PART_MAIN);
+            lv_obj_set_style_text_letter_space(lbl_r, 1, LV_PART_MAIN);
+            lv_obj_align(lbl_r, LV_ALIGN_CENTER, 0, 2);
 
+            make_rule(btn_rad[i], 0, 0, 90, 3, COL_CHROME, 160);
             lv_obj_add_event_cb(btn_rad[i], radio_btn_event_cb, LV_EVENT_ALL, (void*)(uintptr_t)i);
+            ui_attach_press_feel(btn_rad[i]);
         }
         update_radio_matrix_ui();
 
-        // --- BLOQUE 3 (Y=220..330): RADAR ORBITAL SPM + PMU COMPACTA (26px debajo de radios) ---
-        w_kin = lv_obj_create(rack_right);
-        lv_obj_set_size(w_kin, 110, 110); 
-        lv_obj_set_pos(w_kin, 0, 220); 
-        lv_obj_set_style_bg_opa(w_kin, 0, LV_PART_MAIN);
-        lv_obj_set_style_border_width(w_kin, 0, LV_PART_MAIN); 
-        lv_obj_set_style_pad_all(w_kin, 0, LV_PART_MAIN); 
-        lv_obj_clear_flag(w_kin, LV_OBJ_FLAG_SCROLLABLE);
+        // --- ZONA D: DECK DE 5 MODULOS (Y=336..434) ---
+        create_exoned_btn(scr_selector,  12, 336, 189, 46, "A01", "GNSS LINK", &mod_carto,   COL_LIME, false);
+        create_exoned_btn(scr_selector, 209, 336, 189, 46, "A02", "REDES RF",  &mod_net_hub, COL_CYAN, false);
 
-        kin_bg_circle = lv_arc_create(w_kin);
-        lv_obj_set_size(kin_bg_circle, 110, 110);
-        lv_obj_set_pos(kin_bg_circle, 0, 0); 
-        lv_obj_set_style_pad_all(kin_bg_circle, 0, LV_PART_MAIN); 
-        lv_obj_set_style_border_width(kin_bg_circle, 0, LV_PART_MAIN); 
-        lv_obj_set_style_arc_width(kin_bg_circle, 4, LV_PART_MAIN);
-        lv_obj_set_style_arc_color(kin_bg_circle, lv_color_hex(0x333333), LV_PART_MAIN);
-        lv_arc_set_bg_angles(kin_bg_circle, 0, 360);
-        lv_obj_remove_style(kin_bg_circle, NULL, LV_PART_INDICATOR);
-        lv_obj_remove_style(kin_bg_circle, NULL, LV_PART_KNOB);
-        lv_obj_clear_flag(kin_bg_circle, LV_OBJ_FLAG_CLICKABLE);
+        ModuleData* mod_vision = new ModuleData{"SCREEN", "", [](){
+            extern void build_vision_menu();
+            build_vision_menu();
+            lv_scr_load(scr_vision_menu);
+        }, 3};
+        create_exoned_btn(scr_selector,  12, 388, 124, 46, "V01", "SCREEN",  mod_vision, COL_LIME,   true);
+        create_exoned_btn(scr_selector, 143, 388, 124, 46, "F01", "TOOLS",   &mod_campo, COL_YELLOW, true);
 
-        kin_arc = lv_arc_create(w_kin);
-        lv_obj_set_size(kin_arc, 110, 110);
-        lv_obj_set_pos(kin_arc, 0, 0); 
-        lv_obj_set_style_pad_all(kin_arc, 0, LV_PART_MAIN); 
-        lv_obj_set_style_border_width(kin_arc, 0, LV_PART_MAIN);
-        lv_obj_set_style_arc_width(kin_arc, 4, LV_PART_MAIN);
-        lv_obj_set_style_arc_opa(kin_arc, 0, LV_PART_INDICATOR); 
-        lv_obj_remove_style(kin_arc, NULL, LV_PART_KNOB);
-        lv_obj_clear_flag(kin_arc, LV_OBJ_FLAG_CLICKABLE);
+        ModuleData* mod_settings = new ModuleData{"AJUSTES", "", [](){
+            if (scr_settings_main == NULL) init_settings_screens();
+            lv_scr_load(scr_settings_main);
+        }, 5};
+        create_exoned_btn(scr_selector, 274, 388, 124, 46, "S01", "AJUSTES", mod_settings, COL_RED, true);
 
-        // Nucleo Neuronal
-        tri_pts_0[0] = {33, 68}; tri_pts_0[1] = {55, 29}; 
-        tri_pts_1[0] = {55, 29}; tri_pts_1[1] = {77, 68}; 
-        tri_pts_2[0] = {77, 68}; tri_pts_2[1] = {33, 68}; 
+        // --- ZONA E: SLIDER UNICO BRT (SIN FOOTER, ZONA SEGURA DEL BISEL) ---
+        make_rule(scr_selector, 52, 443, 306, 1, COL_CHROME);
 
-        kin_tri_inner[0] = lv_line_create(w_kin); lv_line_set_points(kin_tri_inner[0], tri_pts_0, 2);
-        kin_tri_inner[1] = lv_line_create(w_kin); lv_line_set_points(kin_tri_inner[1], tri_pts_1, 2);
-        kin_tri_inner[2] = lv_line_create(w_kin); lv_line_set_points(kin_tri_inner[2], tri_pts_2, 2);
-
-        for(int i = 0; i < 3; i++) {
-            lv_obj_set_style_line_width(kin_tri_inner[i], 4, LV_PART_MAIN);
-            lv_obj_set_style_line_color(kin_tri_inner[i], lv_color_hex(0x333333), LV_PART_MAIN);
-        }
-
-        // Vector de impacto visual (Bisectriz)
-        tri_median_pts[0] = {55, 29}; 
-        tri_median_pts[1] = {55, 68}; 
-        kin_tri_median = lv_line_create(w_kin);
-        lv_line_set_points(kin_tri_median, tri_median_pts, 2);
-        lv_obj_set_style_line_width(kin_tri_median, 4, LV_PART_MAIN);
-        lv_obj_set_style_line_color(kin_tri_median, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-        lv_obj_add_flag(kin_tri_median, LV_OBJ_FLAG_HIDDEN); 
-
-        kin_dot = lv_obj_create(w_kin);
-        lv_obj_set_size(kin_dot, 12, 12);
-        lv_obj_set_style_bg_color(kin_dot, lv_color_hex(0x555555), LV_PART_MAIN); 
-        lv_obj_set_style_radius(kin_dot, LV_RADIUS_CIRCLE, LV_PART_MAIN);
-        lv_obj_set_style_border_width(kin_dot, 0, LV_PART_MAIN);
-
-        // Texto Inercial Orbital
-        lbl_kin_data = lv_label_create(w_kin);
-        lv_obj_set_size(lbl_kin_data, 110, 20);
-        lv_obj_set_pos(lbl_kin_data, 0, 78); 
-        lv_obj_set_style_text_align(lbl_kin_data, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-        lv_label_set_text(lbl_kin_data, "QUIETO");
-        lv_obj_set_style_text_color(lbl_kin_data, lv_color_hex(0x555555), LV_PART_MAIN);
-        lv_obj_set_style_text_font(lbl_kin_data, &lv_font_montserrat_12, LV_PART_MAIN);
-
-        // --- PMU FUEL CELL A LA DERECHA DEL RADAR (X=122, Y=245 -> 12px de aire horizontal) ---
-        w_pmu = lv_obj_create(rack_right);
-        lv_obj_set_size(w_pmu, 102, 65); 
-        lv_obj_set_pos(w_pmu, 122, 245); 
-        lv_obj_set_style_bg_opa(w_pmu, 0, LV_PART_MAIN); 
-        lv_obj_set_style_border_width(w_pmu, 0, LV_PART_MAIN);
-        lv_obj_set_style_pad_all(w_pmu, 0, LV_PART_MAIN);
-        lv_obj_clear_flag(w_pmu, LV_OBJ_FLAG_SCROLLABLE);
-
-        line_dc_pos = lv_line_create(w_pmu);
-        pts_pos[0] = {2, 25}; pts_pos[1] = {14, 25}; 
-        lv_line_set_points(line_dc_pos, pts_pos, 2);
-
-        line_dc_neg = lv_line_create(w_pmu);
-        pts_neg[0] = {4, 45}; pts_neg[1] = {12, 45}; 
-        lv_line_set_points(line_dc_neg, pts_neg, 2);
-
-        line_wire = lv_line_create(w_pmu);
-        pts_wire[0] = {8, 25}; 
-        pts_wire[1] = {8, 5};  
-        pts_wire[2] = {98, 5};  
-        pts_wire[3] = {98, 55}; 
-        pts_wire[4] = {8, 55};  
-        pts_wire[5] = {8, 45};  
-        lv_line_set_points(line_wire, pts_wire, 6);
-
-        box_pct = lv_obj_create(w_pmu);
-        lv_obj_set_size(box_pct, 72, 26);
-        lv_obj_set_pos(box_pct, 18, 17); 
-        lv_obj_set_style_bg_color(box_pct, lv_color_hex(0x000000), LV_PART_MAIN);
-        lv_obj_set_style_bg_opa(box_pct, 200, LV_PART_MAIN);
-        lv_obj_set_style_border_width(box_pct, 1, LV_PART_MAIN);
-        lv_obj_set_style_radius(box_pct, 0, LV_PART_MAIN);
-        lv_obj_clear_flag(box_pct, LV_OBJ_FLAG_SCROLLABLE);
-
-        lbl_pmu_pct = lv_label_create(box_pct);
-        lv_label_set_text(lbl_pmu_pct, "[82%]");
-        lv_obj_set_style_text_color(lbl_pmu_pct, lv_color_hex(0x00FF41), LV_PART_MAIN);
-        lv_obj_set_style_text_font(lbl_pmu_pct, &lv_font_montserrat_14, LV_PART_MAIN);
-        lv_obj_center(lbl_pmu_pct); 
-
-        obj_pulse = lv_obj_create(w_pmu);
-        lv_obj_set_style_radius(obj_pulse, 0, LV_PART_MAIN);
-        lv_obj_set_style_border_width(obj_pulse, 0, LV_PART_MAIN);
-        lv_obj_set_style_shadow_width(obj_pulse, 8, LV_PART_MAIN);
-
-        // --- BLOQUE 4 (Y=356..396): LINTERNA TACTICA FISICA (26px debajo del radar) ---
-        w_torch = lv_obj_create(rack_right);
-        lv_obj_set_size(w_torch, 224, 40); 
-        lv_obj_set_pos(w_torch, 0, 356); 
-        lv_obj_set_style_bg_opa(w_torch, 0, LV_PART_MAIN);
-        lv_obj_set_style_border_width(w_torch, 0, LV_PART_MAIN); 
-        lv_obj_set_style_pad_all(w_torch, 0, LV_PART_MAIN);
-        lv_obj_clear_flag(w_torch, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_flag(w_torch, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_ext_click_area(w_torch, 10); 
-        lv_obj_add_event_cb(w_torch, torch_click_cb, LV_EVENT_CLICKED, NULL);
-
-        // 1. Tapa trasera (Tailcap)
-        lv_obj_t * t_tail = lv_obj_create(w_torch);
-        lv_obj_set_size(t_tail, 8, 16);
-        lv_obj_set_pos(t_tail, 0, 12);
-        lv_obj_set_style_bg_color(t_tail, lv_color_hex(0x2B2B2B), LV_PART_MAIN);
-        lv_obj_set_style_border_color(t_tail, lv_color_hex(0x666666), LV_PART_MAIN);
-        lv_obj_set_style_border_width(t_tail, 1, LV_PART_MAIN);
-        lv_obj_set_style_radius(t_tail, 2, LV_PART_MAIN);
-        lv_obj_clear_flag(t_tail, LV_OBJ_FLAG_CLICKABLE);
-
-        // 2. Cuerpo cilindrico (Barrel) con interruptor tactico
-        lv_obj_t * t_body = lv_obj_create(w_torch);
-        lv_obj_set_size(t_body, 38, 20);
-        lv_obj_set_pos(t_body, 7, 10);
-        lv_obj_set_style_bg_color(t_body, lv_color_hex(0x444444), LV_PART_MAIN);
-        lv_obj_set_style_border_color(t_body, lv_color_hex(0x888888), LV_PART_MAIN);
-        lv_obj_set_style_border_width(t_body, 1, LV_PART_MAIN);
-        lv_obj_set_style_radius(t_body, 2, LV_PART_MAIN);
-        lv_obj_clear_flag(t_body, LV_OBJ_FLAG_CLICKABLE);
-
-        lv_obj_t * t_sw = lv_obj_create(t_body);
-        lv_obj_set_size(t_sw, 10, 6);
-        lv_obj_center(t_sw);
-        lv_obj_set_style_bg_color(t_sw, lv_color_hex(0x00E5FF), LV_PART_MAIN);
-        lv_obj_set_style_border_width(t_sw, 0, LV_PART_MAIN);
-        lv_obj_set_style_radius(t_sw, 2, LV_PART_MAIN);
-        lv_obj_clear_flag(t_sw, LV_OBJ_FLAG_CLICKABLE);
-
-        // 3. Cabezal reflector ensanchado (Bezel) + Lente LED
-        lv_obj_t * t_head = lv_obj_create(w_torch);
-        lv_obj_set_size(t_head, 16, 32);
-        lv_obj_set_pos(t_head, 44, 4);
-        lv_obj_set_style_bg_color(t_head, lv_color_hex(0x777777), LV_PART_MAIN);
-        lv_obj_set_style_border_color(t_head, lv_color_hex(0xAAAAAA), LV_PART_MAIN);
-        lv_obj_set_style_border_width(t_head, 1, LV_PART_MAIN);
-        lv_obj_set_style_radius(t_head, 3, LV_PART_MAIN);
-        lv_obj_clear_flag(t_head, LV_OBJ_FLAG_CLICKABLE);
-
-        torch_lens = lv_obj_create(w_torch);
-        lv_obj_set_size(torch_lens, 4, 28);
-        lv_obj_set_pos(torch_lens, 60, 6);
-        lv_obj_set_style_bg_color(torch_lens, lv_color_hex(0xFFEE00), LV_PART_MAIN);
-        lv_obj_set_style_shadow_color(torch_lens, lv_color_hex(0xFFEE00), LV_PART_MAIN);
-        lv_obj_set_style_shadow_width(torch_lens, 10, LV_PART_MAIN);
-        lv_obj_set_style_border_width(torch_lens, 0, LV_PART_MAIN);
-        lv_obj_clear_flag(torch_lens, LV_OBJ_FLAG_CLICKABLE);
-
-        // 4. Haz de Luz (Barra Termica que emerge del lente)
-        torch_bar = lv_bar_create(w_torch);
-        lv_obj_set_size(torch_bar, 156, 24);
-        lv_obj_set_pos(torch_bar, 66, 8);
-        lv_obj_set_style_bg_color(torch_bar, lv_color_hex(0x111A1E), LV_PART_MAIN);
-        lv_obj_set_style_border_color(torch_bar, lv_color_hex(0x333333), LV_PART_MAIN);
-        lv_obj_set_style_border_width(torch_bar, 1, LV_PART_MAIN);
-        lv_obj_set_style_radius(torch_bar, 2, LV_PART_MAIN);
-        lv_obj_set_style_radius(torch_bar, 2, LV_PART_INDICATOR);
-        lv_obj_set_style_bg_color(torch_bar, lv_color_hex(0x00E5FF), LV_PART_INDICATOR);
-        lv_bar_set_range(torch_bar, 25, 65); 
-        lv_bar_set_value(torch_bar, 35, LV_ANIM_OFF);
-        lv_obj_clear_flag(torch_bar, LV_OBJ_FLAG_CLICKABLE);
-
-        lbl_torch_data = lv_label_create(w_torch);
-        lv_label_set_text(lbl_torch_data, "LINTERNA | 35.0 C");
-        lv_obj_set_style_text_color(lbl_torch_data, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-        lv_obj_set_style_text_font(lbl_torch_data, &lv_font_montserrat_12, LV_PART_MAIN); 
-        lv_obj_set_pos(lbl_torch_data, 74, 13);
-        lv_obj_clear_flag(lbl_torch_data, LV_OBJ_FLAG_CLICKABLE);
-
-        // 3. ZONA DE SLIDERS TACTICOS (Y=422..496 -> 26px debajo de la linterna)
-        lv_obj_t * panel_sliders = lv_obj_create(scr_selector);
-        lv_obj_set_size(panel_sliders, 390, 74);
-        lv_obj_align(panel_sliders, LV_ALIGN_BOTTOM_MID, 0, -6); 
-        lv_obj_set_style_bg_opa(panel_sliders, 0, LV_PART_MAIN);
-        lv_obj_set_style_border_width(panel_sliders, 0, LV_PART_MAIN);
-        lv_obj_set_style_pad_all(panel_sliders, 0, LV_PART_MAIN); 
-        lv_obj_clear_flag(panel_sliders, LV_OBJ_FLAG_SCROLLABLE);
-
-        slider_vbus = create_neon_slider(panel_sliders, "VAR", 8, 0x00E5FF); 
-        lv_slider_set_range(slider_vbus, 0, 100);
-        lv_slider_set_value(slider_vbus, 100, LV_ANIM_OFF);
-
-        slider_batt = create_neon_slider(panel_sliders, "BRT", 46, 0xFFB300); 
-        lv_slider_set_range(slider_batt, 10, 255); 
+        slider_batt = create_funnel_slider(scr_selector, "BRT", 56, 298, 456, COL_LIME, &lbl_batt_val);
+        lv_slider_set_range(slider_batt, 10, 255);
         lv_slider_set_value(slider_batt, 255, LV_ANIM_OFF);
 
         // =============================================================
-        // MOTOR DE ESTADOS ASINCRONOS (FPU HARDWARE ENABLED)
+        // MOTOR GRAFICO MAESTRO (20ms / 50Hz)
         // =============================================================
         lv_timer_create([](lv_timer_t * t) {
+            (void)t;
+
+            tools_ui_tick();
             if (lv_scr_act() != scr_selector) return;
 
-            static uint32_t last_time = millis();
             uint32_t current_time = millis();
-            float dt = (current_time - last_time) / 1000.0f;
-            last_time = current_time;
 
-            if (torch_canvas == NULL) { 
-                int brt_val = lv_slider_get_value(slider_batt);
-                static int last_brt = -1;
-                if (brt_val != last_brt) {
+            // --- SLIDER BRT ---
+            int brt_val = (int)lv_slider_get_value(slider_batt);
+            static int last_brt = -1;
+            if (brt_val != last_brt) {
+                if (!tools_is_optic_active() && !tools_is_alert_active()) {
                     instance.setBrightness(brt_val);
-                    last_brt = brt_val;
                 }
+                if (lbl_batt_val) {
+                    char bb[12];
+                    snprintf(bb, sizeof(bb), "%d%%", (brt_val * 100) / 255);
+                    lv_label_set_text(lbl_batt_val, bb);
+                }
+                last_brt = brt_val;
             }
 
-            // --- MOTOR SPM (ORBITAL RELATIVO Y NUCLEO NEURONAL) ---
-            float actual_bpm = kin_actual_bpm;
-            float target_bpm = 110.0f;
-            uint32_t core_color = 0x333333;
-            bool valid_activity = false;
-
-            if (current_activity == 1) { 
-                target_bpm = kin_target_walk; 
-                core_color = 0x00E5FF; 
-                valid_activity = true;
-            } else if (current_activity == 2) { 
-                target_bpm = kin_target_run; 
-                core_color = 0xFF00EA; 
-                valid_activity = true;
-            } else {
-                valid_activity = false;
+            // --- AUTO-RETORNO DEL CONTEXTO (12s sin tocar) ---
+            if (runner_ctx != CTX_AUTO && (current_time - runner_ctx_ts > 12000)) {
+                runner_ctx = CTX_AUTO;
             }
 
-            // --- LATCH DE POSTURA (BISECTRIZ VISUAL) ---
-            static uint32_t flash_ms = 0;
-            extern volatile uint8_t kin_event_latch;
+            // --- CONSUMO UNICO DE LATCHES KIN + TICK SALA DE CONTROL 50Hz ---
+            bool step_pulse = false;
             if (kin_event_latch > 0) {
-                flash_ms = millis();
+                step_pulse = true;
                 kin_event_latch = 0;
             }
-            bool is_flashing = (millis() - flash_ms < 300); 
-            
-            if (is_flashing && valid_activity) {
-                lv_obj_clear_flag(kin_tri_median, LV_OBJ_FLAG_HIDDEN);
-            } else {
-                lv_obj_add_flag(kin_tri_median, LV_OBJ_FLAG_HIDDEN);
+
+            bool shock_pulse = false;
+            if (kin_shock_latch > 0) {
+                shock_pulse = true;
+                kin_shock_latch = 0;
             }
 
-            // Actualizacion del Triangulo Interior
-            static uint32_t last_core_color = 0;
-            if (core_color != last_core_color) {
-                for(int i = 0; i < 3; i++) {
-                    lv_obj_set_style_line_color(kin_tri_inner[i], lv_color_hex(core_color), LV_PART_MAIN);
-                }
-                last_core_color = core_color;
-            }
-            
-            static bool is_active = false;
-            static uint32_t last_motion_ms = 0;
-
-            if (actual_bpm >= 10.0f && valid_activity) {
-                last_motion_ms = millis();
-                is_active = true;
-            } else {
-                if (is_active && (millis() - last_motion_ms > 15000)) is_active = false;
+            if (!ui_morph_is_active()) {
+                exoboy_ui_tick((uint8_t)runner_ctx, step_pulse, shock_pulse);
             }
 
-            int tri_state = -1; 
-            if (!is_active) tri_state = -1; 
-            else {
-                if (actual_bpm < target_bpm - 5.0f) tri_state = 0; 
-                else if (actual_bpm > target_bpm + 5.0f) tri_state = 2; 
-                else tri_state = 1; 
-            }
-
-            // Sincronizador Maestro de Renderizado OSD
-            static int last_tri_state = -99;
-            if (tri_state != last_tri_state) { 
-                if (tri_state == -1) {
-                    lv_obj_add_flag(kin_dot, LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_add_flag(kin_arc, LV_OBJ_FLAG_HIDDEN); 
-                    lv_label_set_text(lbl_kin_data, "QUIETO");
-                    lv_obj_set_style_text_color(lbl_kin_data, lv_color_hex(0x555555), LV_PART_MAIN);
-                } 
-                else {
-                    lv_obj_clear_flag(kin_dot, LV_OBJ_FLAG_HIDDEN);
-                    lv_obj_clear_flag(kin_arc, LV_OBJ_FLAG_HIDDEN);
-                    
-                    uint32_t ui_color;
-                    const char* state_str;
-                    
-                    if (tri_state == 0) { 
-                        ui_color = 0xFFB300; 
-                        state_str = "FATIGA"; 
-                    } else if (tri_state == 1) { 
-                        ui_color = 0x00FF41; 
-                        state_str = "ESTABLE"; 
-                    } else { 
-                        ui_color = 0xFF005C; 
-                        state_str = "DESGASTE"; 
-                    }
-                    
-                    lv_obj_set_style_arc_color(kin_arc, lv_color_hex(ui_color), LV_PART_MAIN);
-                    lv_obj_set_style_bg_color(kin_dot, lv_color_hex(ui_color), LV_PART_MAIN);
-                    
-                    lv_label_set_text(lbl_kin_data, state_str);
-                    lv_obj_set_style_text_color(lbl_kin_data, lv_color_hex(ui_color), LV_PART_MAIN);
-                }
-                last_tri_state = tri_state;
-            }
-
-            // Fisica Orbital
-            if (tri_state != -1) {
-                static float arc_angle = 0.0f;
-                static float current_dot_offset = 0.0f;
-                
-                float spd; 
-                float target_offset; 
-
-                if (tri_state == 0) { 
-                    spd = 90.0f; 
-                    target_offset = -45.0f; 
-                } 
-                else if (tri_state == 1) { 
-                    spd = 180.0f; 
-                    target_offset = 0.0f; 
-                } 
-                else { 
-                    spd = 270.0f; 
-                    target_offset = 45.0f; 
-                } 
-
-                arc_angle += spd * dt;
-                if (arc_angle >= 360.0f) arc_angle -= 360.0f;
-
-                current_dot_offset += (target_offset - current_dot_offset) * 4.0f * dt;
-
-                uint16_t a_start = (uint16_t)fmodf(arc_angle - 30.0f + 360.0f, 360.0f);
-                uint16_t a_end   = (uint16_t)fmodf(arc_angle + 30.0f + 360.0f, 360.0f);
-                lv_arc_set_bg_angles(kin_arc, a_start, a_end);
-
-                float dot_angle = arc_angle + current_dot_offset;
-                float rad = dot_angle * M_PI / 180.0f;
-                
-                int dx = 55 + (int)(53.0f * cosf(rad));
-                int dy = 55 + (int)(53.0f * sinf(rad));
-                lv_obj_set_pos(kin_dot, dx - 6, dy - 6); 
-            }
-
-            // --- AUDITORIA TERMICA Y LINTERNA ---
+            // --- AUDITORIA TERMICA REAL (1000ms) ---
             static uint32_t thermal_update = 0;
-            if (millis() - thermal_update > 1000) {
-                current_soc_temp = temperatureRead(); 
-
-                lv_bar_set_value(torch_bar, (int)current_soc_temp, LV_ANIM_OFF);
-
-                char t_buf[32];
-                if (current_soc_temp < 46.0f) {
-                    thermal_throttle_active = false;
-                    lv_obj_set_style_bg_color(torch_bar, lv_color_hex(0x00E5FF), LV_PART_INDICATOR);
-                    sprintf(t_buf, "LINTERNA | %.1f C", current_soc_temp);
-                } else if (current_soc_temp < 55.0f) {
-                    thermal_throttle_active = false;
-                    lv_obj_set_style_bg_color(torch_bar, lv_color_hex(0xFFB300), LV_PART_INDICATOR);
-                    sprintf(t_buf, "CAUTION | %.1f C", current_soc_temp);
-                } else {
-                    thermal_throttle_active = true;
-                    lv_obj_set_style_bg_color(torch_bar, lv_color_hex(0xFF005C), LV_PART_INDICATOR);
-                    sprintf(t_buf, "WARN | %.1f C", current_soc_temp);
-                }
-                lv_label_set_text(lbl_torch_data, t_buf);
-                
-                thermal_update = millis();
+            if (current_time - thermal_update > 1000) {
+                current_soc_temp        = temperatureRead();
+                thermal_throttle_active = (current_soc_temp >= 55.0f);
+                thermal_update          = current_time;
             }
 
-            // --- TELEMETRIA PMU ---
-            extern volatile int real_batt_pct;
+            extern volatile int  real_batt_pct;
             extern volatile bool is_charging;
-            int batt_pct = real_batt_pct; 
-            uint32_t wire_color = 0x00FF41; 
-            uint32_t pulse_color = 0xFFFFFF;
-            float pulse_speed = 6.0f; 
-            int pulse_length = 14;
-            int wire_thickness = 4; 
+            int batt_pct = constrain((int)real_batt_pct, 0, 100);
+            uint8_t act  = current_activity;
 
-            if (is_charging) {
-                wire_color = 0x00E5FF; 
-                pulse_speed = 10.0f;   
-            } else if (batt_pct <= 20) {
-                wire_color = 0xFF005C; 
-                pulse_speed = 3.0f;    
-            } else if (batt_pct <= 50) {
-                wire_color = 0xFFB300; 
-            }
+            static uint32_t kin_txt_timer = 0;
+            if (current_time - kin_txt_timer > 200) {
+                char tag_b[20], mid_b[28], r_b[20];
+                uint32_t status_col = COL_MUTED;
+                uint32_t br_col     = COL_CHROME;
 
-            static uint32_t last_wire_color = 0;
-            if (wire_color != last_wire_color) { 
-                lv_obj_set_style_border_color(box_pct, lv_color_hex(wire_color), LV_PART_MAIN);
-                lv_obj_set_style_text_color(lbl_pmu_pct, lv_color_hex(wire_color), LV_PART_MAIN);
-                lv_obj_set_style_line_color(line_wire, lv_color_hex(wire_color), LV_PART_MAIN);
-                lv_obj_set_style_line_color(line_dc_pos, lv_color_hex(wire_color), LV_PART_MAIN);
-                lv_obj_set_style_line_color(line_dc_neg, lv_color_hex(wire_color), LV_PART_MAIN);
-                
-                lv_obj_set_style_line_width(line_wire, wire_thickness, LV_PART_MAIN);
-                lv_obj_set_style_line_width(line_dc_pos, 3, LV_PART_MAIN);
-                lv_obj_set_style_line_width(line_dc_neg, 4, LV_PART_MAIN);
-                last_wire_color = wire_color;
-            }
-
-            static uint32_t pmu_update = 0;
-            if(millis() - pmu_update > 200) { 
-                char pct_buf[16];
-                sprintf(pct_buf, "[%02d%%]", batt_pct);
-                lv_label_set_text(lbl_pmu_pct, pct_buf);
-                pmu_update = millis();
-            }
-
-            static uint32_t last_pulse_color = 0;
-            if (pulse_color != last_pulse_color) { 
-                lv_obj_set_style_bg_color(obj_pulse, lv_color_hex(pulse_color), LV_PART_MAIN);
-                lv_obj_set_style_shadow_color(obj_pulse, lv_color_hex(pulse_color), LV_PART_MAIN);
-                last_pulse_color = pulse_color;
-            }
-
-            static int pulse_pause = 0;
-            if (pulse_pause > 0) {
-                pulse_pause--; 
-            } else {
-                if (is_charging) {
-                    pulse_pos -= pulse_speed; 
-                    if (pulse_pos < 0) {
-                        pulse_pos = 260.0f;
-                        pulse_pause = 8; 
-                    }
+                if (runner_ctx == CTX_PMU) {
+                    snprintf(tag_b, sizeof(tag_b), "BATERIA");
+                    snprintf(mid_b, sizeof(mid_b), is_charging ? "CARGANDO %02d%%" : "CARGA %02d%%", batt_pct);
+                    status_col = is_charging ? COL_CYAN : (batt_pct <= 20 ? COL_RED : COL_LIME);
+                } else if (runner_ctx == CTX_ODO) {
+                    snprintf(tag_b, sizeof(tag_b), "PASOS");
+                    snprintf(mid_b, sizeof(mid_b), "%lu PASOS / %.1f KM", (unsigned long)kin_daily_steps, kin_daily_distance_m / 1000.0f);
+                    status_col = COL_LIME;
+                } else if (runner_ctx == CTX_RF) {
+                    snprintf(tag_b, sizeof(tag_b), "RADIOS");
+                    snprintf(mid_b, sizeof(mid_b), net_wifi_is_connected() ? "WIFI LISTO" : (net_lora_is_enabled() ? "LORA ACTIVO" : (net_ble_is_enabled() ? "BLUETOOTH ON" : "APAGADOS")));
+                    status_col = net_lora_is_enabled() ? COL_RED : COL_CYAN;
                 } else {
-                    pulse_pos += pulse_speed; 
-                    if (pulse_pos > 260.0f) {
-                        pulse_pos = 0.0f;
-                        pulse_pause = 8; 
+                    snprintf(tag_b, sizeof(tag_b), kin_gnss_zupt_active ? "QUIETO" : "ACTIVO");
+                    if (act == 1) {
+                        snprintf(mid_b, sizeof(mid_b), "CAMINANDO");
+                        status_col = COL_LIME;
+                    } else if (act == 2) {
+                        snprintf(mid_b, sizeof(mid_b), "CORRIENDO");
+                        status_col = COL_YELLOW;
+                    } else if (thermal_throttle_active || current_soc_temp >= 48.0f) {
+                        snprintf(mid_b, sizeof(mid_b), "CALOR %.0f C", current_soc_temp);
+                        status_col = thermal_throttle_active ? COL_RED : COL_YELLOW;
+                    } else if (batt_pct <= 20 && !is_charging) {
+                        snprintf(mid_b, sizeof(mid_b), "BATERIA BAJA");
+                        status_col = COL_RED;
+                    } else if (is_charging) {
+                        snprintf(mid_b, sizeof(mid_b), "CARGANDO %02d%%", batt_pct);
+                        status_col = COL_CYAN;
+                    } else if (kin_on_table_mode) {
+                        snprintf(mid_b, sizeof(mid_b), "EN DESCANSO");
+                        status_col = COL_MUTED;
+                    } else {
+                        snprintf(mid_b, sizeof(mid_b), "TODO EN ORDEN");
+                        status_col = COL_MUTED;
                     }
                 }
+
+                if (thermal_throttle_active || (batt_pct <= 20 && !is_charging)) br_col = COL_RED;
+                else if (current_soc_temp >= 46.0f) br_col = COL_YELLOW;
+                else if (is_charging)               br_col = COL_CYAN;
+
+                snprintf(r_b, sizeof(r_b), kin_touch_shield_enabled ? "ESCUDO: AUTO" : "ESCUDO: OFF");
+
+                lv_label_set_text(lbl_k_tag,     tag_b);
+                lv_label_set_text(lbl_kin_data,  mid_b);
+                lv_label_set_text(lbl_kin_steps, r_b);
+                lv_obj_set_style_text_color(lbl_kin_data,  lv_color_hex(status_col), LV_PART_MAIN);
+                lv_obj_set_style_text_color(lbl_kin_steps, lv_color_hex(COL_MUTED),  LV_PART_MAIN);
+
+                for (int i = 0; i < 4; i++) {
+                    if (w_kin_br[i]) lv_obj_set_style_border_color(w_kin_br[i], lv_color_hex(br_col), LV_PART_MAIN);
+                }
+                kin_txt_timer = current_time;
             }
 
-            int px = 0, py = 0, pw = 0, ph = 0;
-            int p = (int)pulse_pos;
-            int thick = wire_thickness + 2; 
-
-            if (p < 20) { 
-                px = 8 - (thick / 2);
-                py = 25 - p;
-                if (py < 5) py = 5;
-                pw = thick;
-                ph = 10; 
-            } else if (p < 110) { 
-                px = 8 + (p - 20);
-                if (px + pulse_length > 98) px = 98 - pulse_length;
-                py = 5 - (thick / 2);
-                pw = pulse_length;
-                ph = thick; 
-            } else if (p < 160) { 
-                px = 98 - (thick / 2);
-                py = 5 + (p - 110);
-                if (py + 12 > 55) py = 43;
-                pw = thick;
-                ph = 12; 
-            } else if (p < 250) { 
-                px = 98 - (p - 160) - pulse_length;
-                if (px < 8) px = 8;
-                py = 55 - (thick / 2);
-                pw = pulse_length;
-                ph = thick; 
-            } else { 
-                px = 8 - (thick / 2);
-                py = 45;
-                pw = thick;
-                ph = 10; 
-            }
-
-            static int last_px = -1, last_py = -1, last_pw = -1, last_ph = -1;
-            if (px != last_px || py != last_py || pw != last_pw || ph != last_ph) { 
-                lv_obj_set_pos(obj_pulse, px, py);
-                lv_obj_set_size(obj_pulse, pw, ph);
-                last_px = px; last_py = py;
-                last_pw = pw; last_ph = ph;
-            }
-
-            // --- SINCRONIZADOR DE RADIOS Y RELOJ SUPERIOR DEL HUB (250ms) ---
+            // --- SINCRONIZADOR DE RADIOS, SATS Y RELOJ CENTRADO (250ms) ---
             static uint32_t last_osd_update = 0;
-            if (millis() - last_osd_update > 250) {
+            if (current_time - last_osd_update > 250) {
                 ap_blink_phase = !ap_blink_phase;
                 update_radio_matrix_ui();
 
                 char clk_buf[16];
-                char sub_buf[48];
+                char sub_buf[24];
                 extern volatile uint8_t sys_hour, sys_min, sys_sec;
                 extern volatile bool time_is_gnss;
                 int sats = gps.satellites.isValid() ? gps.satellites.value() : 0;
+                exoboy_set_sats(sats);
 
-                const char* r24_str = "OFF";
-                if (net_wifi_is_connected()) r24_str = "AP";
-                else if (hotspot_bg_connecting || wifi_connecting) r24_str = "LINK";
-                else if (wifi_connection_failed) r24_str = "SCAN!";
-                else if (net_ble_is_enabled()) r24_str = "BLE";
+                snprintf(clk_buf, sizeof(clk_buf), "%02d:%02d:%02d", sys_hour, sys_min, sys_sec);
+                snprintf(sub_buf, sizeof(sub_buf), "SATS:%02d", sats);
 
-                sprintf(clk_buf, "%02d:%02d:%02d", sys_hour, sys_min, sys_sec);
-                sprintf(sub_buf, "%s | SATS:%02d | %s%s", 
-                        time_is_gnss ? "GNSS" : "RTC", 
-                        sats, 
-                        r24_str,
-                        net_lora_is_enabled() ? "+LR" : "");
-                
                 lv_label_set_text(lbl_hub_clock, clk_buf);
                 lv_label_set_text(lbl_hub_sub, sub_buf);
-                last_osd_update = millis();
-            }
+                lv_obj_set_style_text_color(lbl_hub_sub, lv_color_hex((sats >= 4) ? COL_LIME : COL_MUTED), LV_PART_MAIN);
 
+                if (time_is_gnss) {
+                    lv_label_set_text(lbl_time_src, "GNSS");
+                    lv_obj_set_style_bg_color(tag_time_src, lv_color_hex(COL_LIME), LV_PART_MAIN);
+                    lv_obj_set_style_text_color(lbl_time_src, lv_color_hex(COL_BLACK), LV_PART_MAIN);
+                } else {
+                    lv_label_set_text(lbl_time_src, "RTC");
+                    lv_obj_set_style_bg_color(tag_time_src, lv_color_hex(COL_CHROME), LV_PART_MAIN);
+                    lv_obj_set_style_text_color(lbl_time_src, lv_color_hex(COL_WHITE), LV_PART_MAIN);
+                }
+                last_osd_update = current_time;
+            }
         }, 20, NULL);
 
-        // --- AUDITORIA DE HARDWARE ABSOLUTA ---
+        // --- AUDITORIA DE MEMORIA ---
         Serial.println("\n[!] ========================================");
-        Serial.println("[!] REPORTE DE MEMORIA DEL KERNEL");
-        Serial.printf("[!] SRAM Interna Total: %d bytes\n", ESP.getHeapSize());
-        Serial.printf("[!] SRAM Interna Libre: %d bytes\n", ESP.getFreeHeap());
-        Serial.printf("[!] PSRAM Externa Total: %d bytes\n", ESP.getPsramSize());
-        Serial.printf("[!] PSRAM Externa Libre: %d bytes\n", ESP.getFreePsram());
+        Serial.printf("[!] SRAM Libre: %d / %d B | PSRAM Libre: %d B\n",
+                      ESP.getFreeHeap(), ESP.getHeapSize(), ESP.getFreePsram());
         Serial.println("[!] ========================================\n");
 
-        // ---------------------------------------------------------
-        // IGNICION DEL MOTOR DE PROTECTOR DE PANTALLA
-        // ---------------------------------------------------------
         init_background_engine();
-        
-        // RESCATE NVS: Extraer fondo configurado desde la Flash
+
         Preferences prefs;
-        prefs.begin("exoned", true); 
-        uint32_t saved_aw = prefs.getUInt("aw_idx", 1); 
+        prefs.begin("exoned", true);
+        uint32_t saved_aw = prefs.getUInt("aw_idx", 1);
         prefs.end();
-        
-        Serial.printf("[KERNEL] Ignicion OSD. Fondo montado desde NVS: Indice %d\n", saved_aw);
+
         set_current_aw_index(saved_aw);
         arrancar_motor_exnd(saved_aw);
-        lv_scr_load(scr_screensaver); 
+        lv_scr_load(scr_screensaver);
 
         xSemaphoreGiveRecursive(lvgl_mutex);
     }
 }
 
 void loop() {
-    static bool last_boot_state = HIGH;
-    bool current_boot_state = digitalRead(0);
-    
-    if (last_boot_state == HIGH && current_boot_state == LOW) {
-        if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
-            global_back_router();
-            xSemaphoreGiveRecursive(lvgl_mutex);
+    static uint32_t ttw_wake_timer  = millis();
+    static bool     screen_is_awake = true;
+    static bool     screen_dimmed   = false;
+
+
+#if !defined(ESP_PLATFORM) || defined(SIMULATOR)
+    static bool     sim_btn_prev = HIGH;
+    static uint32_t sim_btn_ms   = 0;
+    bool sim_btn_now = digitalRead(0);
+    if (sim_btn_prev == HIGH && sim_btn_now == LOW && (millis() - sim_btn_ms >= 250)) {
+        sim_btn_ms          = millis();
+        gpio0_click_pending = true;
+    }
+    sim_btn_prev = sim_btn_now;
+#endif
+
+
+    // --- GPIO 0 POR INTERRUPCION HARDWARE (CERO CLICS PERDIDOS) ---
+    if (gpio0_click_pending) {
+        gpio0_click_pending = false;
+        uint32_t now_btn = millis();
+        ttw_wake_timer   = now_btn;
+
+        if (!screen_is_awake) {
+            // Pantalla apagada: 1 clic solo despierta en la app actual (no hace Back)
+            screen_is_awake = true;
+            screen_dimmed   = false;
+            kin_notify_screen_wake();
+            instance.setBrightness(hub_get_master_brightness());
+        } else if (screen_dimmed) {
+            // Estaba en aviso 1:45: recupera brillo sin salir
+            screen_dimmed = false;
+            instance.setBrightness(hub_get_master_brightness());
+        } else {
+            // Cierra linterna/alerta o navega atras al instante
+            req_haptic_flash = true;
+            if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
+                global_back_router();
+                xSemaphoreGiveRecursive(lvgl_mutex);
+            }
         }
     }
-    last_boot_state = current_boot_state;
 
     static uint32_t backend_timer = 0;
-    if (millis() - backend_timer > 40) { 
+    if (millis() - backend_timer > 40) {
         carto_loop_handler();
-        network_loop_handler(); 
-        pmu_loop_handler(); 
-        time_loop_handler(); 
-        kin_loop_handler(); 
-        
-        // --- LOOP DE TRANSFERENCIA ASINCRONA ---
-        background_transfer_loop(); 
+        network_loop_handler();
+        pmu_loop_handler();
+        time_loop_handler();
+        tools_audio_tick();
+        kin_loop_handler();
+        background_transfer_loop();
+
+        extern volatile uint8_t sys_hour, sys_min;
+        kin_check_midnight_reset(sys_hour, sys_min);
 
         // ==============================================================
-        // MOTOR TILT-TO-WAKE HIBRIDO + GESTION ENERGETICA CONTEXTUAL
+        // TILT-TO-WAKE + SACUDIDAS (2x / 6x) + GESTION DE ENERGIA AMOLED
         // ==============================================================
-        static uint32_t ttw_wake_timer = millis();
-        static bool screen_is_awake = true;
-        static bool ttw_armed = false;
-        static uint8_t pose_confirm_ticks = 0;
-        static uint8_t out_of_pose_ticks = 0;
-
-        static int16_t hist_gy = 0, hist_gz = 0;
-        static uint32_t hist_timer = 0;
+        static bool     ttw_armed          = false;
+        static uint8_t  pose_confirm_ticks = 0;
+        static uint8_t  out_of_pose_ticks  = 0;
+        static int16_t  hist_gy = 0, hist_gz = 0;
+        static uint32_t hist_timer         = 0;
         static uint32_t last_bosch_tilt_ms = 0;
-        static bool was_in_protector = false;
+        static bool     was_in_protector   = false;
+        static bool     was_in_hub         = false;
+        static uint32_t hub_last_act_ms    = 0;
 
         if (slider_batt != NULL) {
-            int master_brt = (int)lv_slider_get_value(slider_batt);
-            bool force_tactical = (ttw_mode == 2 && master_brt <= 10);
-            uint8_t effective_mode = force_tactical ? 1 : ttw_mode;
+            uint32_t now_ms     = millis();
+            int      master_brt = hub_get_master_brightness();
+            bool     force_tactical = (ttw_mode == 2 && master_brt <= 10);
+            uint8_t  effective_mode = force_tactical ? 1 : ttw_mode;
 
-            extern lv_obj_t * scr_screensaver;
             extern bool is_transferring_bg();
-            bool in_protector = (scr_screensaver != NULL && lv_scr_act() == scr_screensaver);
+            lv_obj_t * act_scr = lv_scr_act();
+            bool in_protector  = (scr_screensaver != NULL && act_scr == scr_screensaver);
+            bool in_hub        = (scr_selector    != NULL && act_scr == scr_selector);
+            bool in_map        = (map_screen_ptr  != NULL && act_scr == map_screen_ptr);
+            kin_set_in_screensaver(in_protector);
 
-            // Reseteo balistico: Si acabamos de entrar al protector, reinicia el timer a 0
             if (in_protector && !was_in_protector) {
-                ttw_wake_timer = millis();
+                ttw_wake_timer = now_ms;
+                screen_dimmed  = false;
             }
             was_in_protector = in_protector;
 
-            // 1. Mantener despierto por toque fisico, linterna o transferencia VRAM
-            if (lv_disp_get_inactive_time(NULL) < 200 || torch_canvas != NULL || is_transferring_bg()) {
-                ttw_wake_timer = millis();
-                if (!screen_is_awake) {
+            bool valid_touch = (lv_disp_get_inactive_time(NULL) < 200) && (!kin_touch_shield_active || screen_is_awake);
+
+            // Lista blanca: nunca se apagan por inactividad
+            bool keep_awake_whitelist = in_map ||
+                                        tools_is_optic_active() ||
+                                        tools_is_alert_active() ||
+                                        tools_is_measuring_active() ||
+                                        is_alarm_active() ||
+                                        wifi_connecting ||
+                                        hotspot_bg_connecting ||
+                                        kin_high_rate_mode ||
+                                        is_transferring_bg();
+
+            if (valid_touch || keep_awake_whitelist) {
+                ttw_wake_timer = now_ms;
+                if (!screen_is_awake || screen_dimmed) {
                     screen_is_awake = true;
-                    instance.setBrightness(master_brt);
+                    screen_dimmed   = false;
+                    kin_notify_screen_wake();
+                    if (!tools_is_optic_active() && !tools_is_alert_active()) {
+                        instance.setBrightness(master_brt);
+                    }
                 }
             }
-
-            extern volatile int16_t kin_raw_gx, kin_raw_gy, kin_raw_gz;
 
             if (kin_tilt_detected) {
-                kin_tilt_detected = false;
-                last_bosch_tilt_ms = millis();
+                kin_tilt_detected  = false;
+                last_bosch_tilt_ms = now_ms;
             }
 
-            // 2. CAJAS ESPACIALES Y DERIVADA CINEMATICA
-            bool wrist_x_ok  = (abs(kin_raw_gx) < 2600);
-            bool pose_normal = (kin_raw_gz > 2600) && (kin_raw_gy < -1200 && kin_raw_gy > -3600);
-            bool pose_bed    = (kin_raw_gz < -700 && kin_raw_gz > -2600) && (kin_raw_gy < -2400);
-            bool in_reading_zone = wrist_x_ok && (pose_normal || pose_bed);
+            if (!kin_on_table_mode) {
+                bool in_reading_zone   = kin_is_reading_pose();
+                int32_t delta_motion   = abs(kin_raw_gy - hist_gy) + abs(kin_raw_gz - hist_gz);
+                bool bosch_confirmed   = (now_ms - last_bosch_tilt_ms < 500);
+                bool intentional_flick = bosch_confirmed || (delta_motion > 900);
 
-            int32_t delta_motion = abs(kin_raw_gy - hist_gy) + abs(kin_raw_gz - hist_gz);
-            bool bosch_confirmed = (millis() - last_bosch_tilt_ms < 500);
-            bool intentional_flick = bosch_confirmed || (delta_motion > 900);
-
-            if (millis() - hist_timer > 250 && pose_confirm_ticks == 0) {
-                hist_gy = kin_raw_gy;
-                hist_gz = kin_raw_gz;
-                hist_timer = millis();
-            }
-
-            // 3. MAQUINA DE ESTADOS TTW
-            if (!in_reading_zone) {
-                out_of_pose_ticks++;
-                if (out_of_pose_ticks > 4) {
-                    ttw_armed = true;
-                    pose_confirm_ticks = 0;
+                if (now_ms - hist_timer > 250 && pose_confirm_ticks == 0) {
+                    hist_gy    = kin_raw_gy;
+                    hist_gz    = kin_raw_gz;
+                    hist_timer = now_ms;
                 }
-            } else {
-                out_of_pose_ticks = 0;
-                if (ttw_armed && intentional_flick) {
-                    pose_confirm_ticks++;
-                    uint8_t req_ticks = bosch_confirmed ? 1 : 2;
-                    if (pose_confirm_ticks >= req_ticks) {
-                        ttw_armed = false;
+
+                if (!in_reading_zone) {
+                    out_of_pose_ticks++;
+                    if (out_of_pose_ticks > 4) {
+                        ttw_armed          = true;
                         pose_confirm_ticks = 0;
-                        ttw_wake_timer = millis();
-                        if (!screen_is_awake) {
-                            screen_is_awake = true;
-                            instance.setBrightness(master_brt);
+                    }
+                } else {
+                    out_of_pose_ticks = 0;
+                    if (ttw_armed && intentional_flick) {
+                        pose_confirm_ticks++;
+                        uint8_t req_ticks = bosch_confirmed ? 1 : 2;
+                        if (pose_confirm_ticks >= req_ticks) {
+                            ttw_armed          = false;
+                            pose_confirm_ticks = 0;
+                            ttw_wake_timer     = now_ms;
+                            if (!screen_is_awake || screen_dimmed) {
+                                screen_is_awake = true;
+                                screen_dimmed   = false;
+                                kin_notify_screen_wake();
+                                if (!tools_is_optic_active() && !tools_is_alert_active()) {
+                                    instance.setBrightness(master_brt);
+                                }
+                            } else if (kin_touch_shield_active) {
+                                kin_shield_unlock(false);
+                            }
                         }
                     }
                 }
             }
 
-            // 4. TIMEOUT CONTEXTUAL
-            uint32_t active_timeout_ms = in_protector ? 4000UL : 300000UL;
-
-            if (screen_is_awake && (millis() - ttw_wake_timer > active_timeout_ms)) {
-                screen_is_awake = false;
-                
-                int dimmed_brt = (master_brt * 50) / 100;
-                if (dimmed_brt < 20) {
-                    dimmed_brt = 20; 
+            // --- SACUDIDA FUERTE (6+ HITS) -> ENCIENDE LINTERNA DESDE CUALQUIER PANTALLA ---
+            if (kin_req_shake_6) {
+                kin_req_shake_6  = false;
+                req_haptic_flash = true;
+                ttw_wake_timer   = now_ms;
+                screen_is_awake  = true;
+                screen_dimmed    = false;
+                kin_shield_unlock(false);
+                kin_notify_screen_wake();
+                if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
+                    if (!tools_is_optic_active()) tools_launch_optic(OPTIC_WHITE);
+                    else                          tools_cycle_optic_mode();
+                    xSemaphoreGiveRecursive(lvgl_mutex);
                 }
+            }
 
-                if (in_protector) {
-                    if (effective_mode == 1) {
-                        instance.setBrightness(0);
-                    } else {
-                        instance.setBrightness(dimmed_brt);
+            // --- SACUDIDA CORTA (2-4 HITS) -> CICLAR LINTERNA O ABRIR MAIN MENU ---
+            if (kin_req_shake_2) {
+                kin_req_shake_2 = false;
+                if (tools_is_optic_active()) {
+                    req_haptic_flash = true;
+                    ttw_wake_timer   = now_ms;
+                    if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
+                        tools_cycle_optic_mode();
+                        xSemaphoreGiveRecursive(lvgl_mutex);
                     }
-                } else {
-                    instance.setBrightness(dimmed_brt);
+                } else if (in_protector && screen_is_awake && !kin_touch_shield_active) {
+                    // Solo entra al Main Menu si desperto (TTW) o si quitaste el escudo manualmente
+                    req_haptic_flash = true;
+                    ttw_wake_timer   = now_ms;
+                    kin_notify_screen_wake();
+                    apagar_motor_exnd();
+                    instance.setBrightness(master_brt);
+                    if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
+                        lv_scr_load(scr_selector);
+                        xSemaphoreGiveRecursive(lvgl_mutex);
+                    }
+                }
+            }
+
+            // Limpiar banderas heredadas en desuso
+            kin_req_open_hub        = false;
+            kin_req_wrist_flick     = false;
+            kin_req_double_flick    = false;
+            kin_req_case_double_tap = false;
+            kin_req_case_triple_tap = false;
+
+            if (kin_req_haptic_pulse) {
+                kin_req_haptic_pulse = false;
+                req_haptic_flash     = true;
+            }
+
+            // --- AUTO-RETORNO AL PROTECTOR TRAS 30s EN MAIN MENU (CONFIGURABLE EN PANTALLA) ---
+            if (in_hub) {
+                if (!was_in_hub || valid_touch || keep_awake_whitelist) {
+                    hub_last_act_ms = now_ms;
+                } else if (hub_auto_saver && (now_ms - hub_last_act_ms >= 30000UL)) {
+                    was_in_hub     = false;
+                    ttw_wake_timer = now_ms;
+                    screen_dimmed  = false;
+                    if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
+                        ui_morph_clear_stack();
+                        arrancar_motor_exnd(get_current_aw_index());
+                        lv_scr_load(scr_screensaver);
+                        xSemaphoreGiveRecursive(lvgl_mutex);
+                    }
+                }
+            }
+            was_in_hub = in_hub;
+
+            // --- GESTION DE APAGADO AMOLED ---
+            uint32_t idle_ms = now_ms - ttw_wake_timer;
+            if (in_protector) {
+                if (screen_is_awake && idle_ms > 4000UL) {
+                    screen_is_awake = false;
+                    screen_dimmed   = false;
+                    int dimmed_brt  = (master_brt * 50) / 100;
+                    if (dimmed_brt < 20) dimmed_brt = 20;
+                    instance.setBrightness((effective_mode == 1) ? 0 : dimmed_brt);
+                }
+            } else if (!keep_awake_whitelist && screen_is_awake) {
+                // Otras pantallas (o Main Menu si desactivaste auto-protector):
+                // 1:45 -> aviso al 30% | 2:00 -> pantalla OFF (se queda en la misma app)
+                if (idle_ms >= 120000UL) {
+                    screen_is_awake = false;
+                    screen_dimmed   = false;
+                    instance.setBrightness(0);
+                } else if (!screen_dimmed && idle_ms >= 105000UL) {
+                    screen_dimmed  = true;
+                    int warn_brt   = (master_brt * 30) / 100;
+                    if (warn_brt < 15) warn_brt = 15;
+                    instance.setBrightness(warn_brt);
                 }
             }
         }
 
-        // LOG DE ALTA FRECUENCIA (100ms) CON CLASIFICADOR DE POLARIDAD EN VIVO
-        static uint32_t neural_debug_timer = 0;
-        if (millis() - neural_debug_timer > 100) {
-            const char* pose_tag = "[TRANSICION]";
-            if (kin_raw_gy < -800 && kin_raw_gz > 2000) {
-                pose_tag = "[POSE Y-NEG (ACTIVA)]";
-            } else if (kin_raw_gy > 800 && kin_raw_gz > 2000) {
-                pose_tag = "[POSE Y-POS (OPUESTA)]";
-            } else if (kin_raw_gz < 1000) {
-                pose_tag = "[PANTALLA VERTICAL/ABAJO]";
-            }
-
-            Serial.printf("GRAV -> X:%6d | Y:%6d | Z:%6d  %s\n", 
-                          kin_raw_gx, kin_raw_gy, kin_raw_gz, pose_tag);
-            neural_debug_timer = millis();
-        }
-
+        // Pulso haptico DRV2605 (con supresion en KinEngine)
         if (req_haptic_flash) {
+            kin_notify_haptic();
             Wire.beginTransmission(0x5A); Wire.write(0x04); Wire.write(1); Wire.endTransmission();
             Wire.beginTransmission(0x5A); Wire.write(0x05); Wire.write(0); Wire.endTransmission();
             Wire.beginTransmission(0x5A); Wire.write(0x0C); Wire.write(1); Wire.endTransmission();
@@ -1326,6 +1129,6 @@ void loop() {
         lv_timer_handler();
         xSemaphoreGiveRecursive(lvgl_mutex);
     }
-    
-    delay(5); 
+
+    delay(5);
 }

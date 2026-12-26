@@ -7,6 +7,7 @@
 #include <vector>
 #include <queue>
 #include <algorithm>
+#include "UiMorph.h"
 
 // ---------------------------------------------------------------------
 // 1. COORDENADAS BASE, LÍMITES DINÁMICOS DE ZOOM SD Y TELEMETRÍA GNSS
@@ -1313,6 +1314,8 @@ void refrescar_lista_waypoints() {
             }
         }, LV_EVENT_CLICKED, (void*)(uintptr_t)i);
     }
+
+    ui_attach_wear_scroll(list_waypoints_obj);
 }
 
 void build_wp_screens() {

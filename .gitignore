@@ -11,3 +11,6 @@ build/
 *.log
 *.bak
 *.tmp
+# Local PC Simulator storage mirrors
+ffat_mirror/
+sd_mirror/

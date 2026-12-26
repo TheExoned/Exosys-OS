@@ -156,14 +156,17 @@ static bool siren_active = false;
 static uint32_t audio_debug_timer = 0;
 static int16_t siren_sample_buffer[2048]; 
 
-static void stop_alarm_hardware_outputs() {
-    Wire.beginTransmission(0x5A); Wire.write(0x0C); Wire.write(0); Wire.endTransmission();
-
+void stop_pcm_siren() {
     if (siren_active) {
         instance.player.end();
         instance.powerControl(POWER_SPEAK, false);
         siren_active = false;
     }
+}
+
+static void stop_alarm_hardware_outputs() {
+    Wire.beginTransmission(0x5A); Wire.write(0x0C); Wire.write(0); Wire.endTransmission();
+    stop_pcm_siren();
 }
 
 void trigger_pcm_siren(bool max_volume) {

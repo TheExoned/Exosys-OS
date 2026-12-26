@@ -1,4 +1,5 @@
 #include "NetworkEngine.h"
+#include "UiMorph.h"
 #include <WiFi.h>
 #include <WiFiUdp.h>
 #include "esp_wifi.h"
@@ -59,6 +60,8 @@ static volatile bool lora_radio_enabled = false;
 
 volatile uint32_t ble_exosys_last_seen_ms = 0;
 volatile int ble_exosys_rssi = -100;
+
+
 
 static void ensure_nimble_init() {
     if (!nimble_stack_ready) {
@@ -1318,36 +1321,46 @@ void build_network_ui() {
     lv_obj_set_style_text_font(lbl_header, &lv_font_montserrat_20, LV_PART_MAIN);
     lv_obj_align(lbl_header, LV_ALIGN_TOP_MID, 0, 30);
 
-    lv_obj_t * pnl = lv_obj_create(net_screen_ptr);
-    lv_obj_set_size(pnl, 336, 400);
-    lv_obj_align(pnl, LV_ALIGN_CENTER, 0, 15);
-    lv_obj_set_style_bg_color(pnl, lv_color_hex(0x05000A), LV_PART_MAIN);
-    lv_obj_set_style_border_width(pnl, 0, LV_PART_MAIN);
-    lv_obj_clear_flag(pnl, LV_OBJ_FLAG_SCROLLABLE);
-
     const char* t[] = {"Wi-Fi", "Bluetooth", "Hotspot", "LoRa"};
-    const int c[] = {0x00E5FF, 0x007AFF, 0xFF003C, 0x9D00FF};
+    const uint32_t c[] = {0x00E5FF, 0x007AFF, 0xFF003C, 0x9D00FF};
 
-    for(int i=0; i<4; i++) {
-        lv_obj_t * btn = lv_btn_create(pnl);
-        lv_obj_set_size(btn, 320, 80); 
-        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, i * 95);
+    for (int i = 0; i < 4; i++) {
+        lv_obj_t * btn = lv_btn_create(net_screen_ptr);
+        lv_obj_set_size(btn, 320, 76);
+        lv_obj_align(btn, LV_ALIGN_TOP_MID, 0, 70 + (i * 88));
         lv_obj_set_style_bg_color(btn, lv_color_hex(0x111111), LV_PART_MAIN);
         lv_obj_set_style_border_color(btn, lv_color_hex(c[i]), LV_PART_MAIN);
         lv_obj_set_style_border_width(btn, 2, LV_PART_MAIN);
-        
+
         lv_obj_t * l = lv_label_create(btn);
         lv_label_set_text(l, t[i]);
         lv_obj_set_style_text_color(l, lv_color_hex(c[i]), LV_PART_MAIN);
         lv_obj_set_style_text_font(l, &lv_font_montserrat_16, LV_PART_MAIN);
         lv_obj_center(l);
 
-        if (i == 0) lv_obj_add_event_cb(btn, [](lv_event_t * e){ net_open_hotspot_scanner_from_settings(); }, LV_EVENT_CLICKED, NULL);
-        if (i == 1) lv_obj_add_event_cb(btn, [](lv_event_t * e){ nav_from_main_hub = false; refresh_wireless_status_ui(NULL); lv_scr_load(scr_settings_bt); }, LV_EVENT_CLICKED, NULL);
-        if (i == 2) lv_obj_add_event_cb(btn, [](lv_event_t * e){ nav_from_main_hub = false; refresh_wireless_status_ui(NULL); lv_scr_load(scr_settings_hotspot); }, LV_EVENT_CLICKED, NULL);
-        if (i == 3) lv_obj_add_event_cb(btn, [](lv_event_t * e){ 
-            net_lora_set_enabled(!net_lora_is_enabled());
-        }, LV_EVENT_CLICKED, NULL);
+        if (i == 0) {
+            lv_obj_add_event_cb(btn, [](lv_event_t * e) {
+                ui_morph_open((lv_obj_t *)lv_event_get_target(e), lv_color_hex(0x00E5FF),
+                              []() { net_open_hotspot_scanner_from_settings(); });
+            }, LV_EVENT_CLICKED, NULL);
+        } else if (i == 1) {
+            lv_obj_add_event_cb(btn, [](lv_event_t * e) {
+                ui_morph_open((lv_obj_t *)lv_event_get_target(e), lv_color_hex(0x007AFF),
+                              []() { nav_from_main_hub = false; refresh_wireless_status_ui(NULL); lv_scr_load(scr_settings_bt); });
+            }, LV_EVENT_CLICKED, NULL);
+        } else if (i == 2) {
+            lv_obj_add_event_cb(btn, [](lv_event_t * e) {
+                ui_morph_open((lv_obj_t *)lv_event_get_target(e), lv_color_hex(0xFF003C),
+                              []() { nav_from_main_hub = false; refresh_wireless_status_ui(NULL); lv_scr_load(scr_settings_hotspot); });
+            }, LV_EVENT_CLICKED, NULL);
+        } else if (i == 3) {
+            lv_obj_add_event_cb(btn, [](lv_event_t * e) {
+                (void)e;
+                net_lora_set_enabled(!net_lora_is_enabled());
+            }, LV_EVENT_CLICKED, NULL);
+        }
+
+        ui_attach_press_feel(btn);
     }
 
     lv_obj_t * btn_b = lv_btn_create(net_screen_ptr);
@@ -1357,20 +1370,27 @@ void build_network_ui() {
     lv_obj_t * lbl_b = lv_label_create(btn_b);
     lv_label_set_text(lbl_b, "CERRAR");
     lv_obj_center(lbl_b);
-    lv_obj_add_event_cb(btn_b, [](lv_event_t * e) { lv_scr_load(scr_selector); }, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(btn_b, [](lv_event_t * e) {
+        (void)e;
+        lv_scr_load(scr_selector);
+        ui_morph_play_close();
+    }, LV_EVENT_CLICKED, NULL);
+    ui_attach_press_feel(btn_b);
 
     scr_wifi_scan = lv_obj_create(NULL);
-    lv_obj_set_style_bg_color(scr_wifi_scan, lv_color_hex(0x05000A), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(scr_wifi_scan, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_clear_flag(scr_wifi_scan, LV_OBJ_FLAG_SCROLLABLE);
+
     lbl_wifi_status = lv_label_create(scr_wifi_scan);
-    lv_obj_set_style_text_color(lbl_wifi_status, lv_color_hex(0x00FF41), LV_PART_MAIN);
-    lv_obj_align(lbl_wifi_status, LV_ALIGN_TOP_MID, 0, 52);
-    
+    lv_obj_set_style_text_color(lbl_wifi_status, lv_color_hex(0x5BFF1A), LV_PART_MAIN);
+    lv_obj_set_style_text_font(lbl_wifi_status, &lv_font_montserrat_14, LV_PART_MAIN);
+    lv_obj_align(lbl_wifi_status, LV_ALIGN_TOP_MID, 0, 26);
+
     list_wifi = lv_list_create(scr_wifi_scan);
-    lv_obj_set_size(list_wifi, 336, 280);
-    lv_obj_align(list_wifi, LV_ALIGN_BOTTOM_MID, 0, -30);
-    lv_obj_set_style_bg_color(list_wifi, lv_color_hex(0x05000A), LV_PART_MAIN);
-    lv_obj_set_style_border_color(list_wifi, lv_color_hex(0x00FF41), LV_PART_MAIN);
-    lv_obj_set_style_border_width(list_wifi, 2, LV_PART_MAIN);
+    lv_obj_set_size(list_wifi, 386, 410);
+    lv_obj_align(list_wifi, LV_ALIGN_BOTTOM_MID, 0, -18);
+    lv_obj_set_style_bg_color(list_wifi, lv_color_hex(0x000000), LV_PART_MAIN);
+    lv_obj_set_style_border_width(list_wifi, 0, LV_PART_MAIN);
 
     scr_wifi_pass = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr_wifi_pass, lv_color_hex(0x000000), LV_PART_MAIN);
@@ -1477,9 +1497,14 @@ void build_network_ui() {
     lv_label_set_text(lbl_hb, "VOLVER");
     lv_obj_center(lbl_hb);
     lv_obj_add_event_cb(btn_h_back, [](lv_event_t * e) {
+        (void)e;
         if (nav_from_main_hub) { nav_from_main_hub = false; lv_scr_load(scr_selector); }
         else lv_scr_load(net_screen_ptr);
+        ui_morph_play_close();
     }, LV_EVENT_CLICKED, NULL);
+    ui_attach_press_feel(btn_hs_action);
+    ui_attach_press_feel(btn_hs_video);
+    ui_attach_press_feel(btn_h_back);
 
     // --- PANTALLA RASTREADOR BLE ---
     scr_settings_bt = lv_obj_create(NULL);
@@ -1532,9 +1557,13 @@ void build_network_ui() {
     lv_label_set_text(lbl_bb, "VOLVER");
     lv_obj_center(lbl_bb);
     lv_obj_add_event_cb(btn_bb_back, [](lv_event_t * e) {
+        (void)e;
         if (nav_from_main_hub) { nav_from_main_hub = false; lv_scr_load(scr_selector); }
         else lv_scr_load(net_screen_ptr);
+        ui_morph_play_close();
     }, LV_EVENT_CLICKED, NULL);
+    ui_attach_press_feel(btn_bt_action);
+    ui_attach_press_feel(btn_bb_back);
 
     if (wireless_ui_timer == NULL) {
         wireless_ui_timer = lv_timer_create(refresh_wireless_status_ui, 500, NULL);
@@ -1544,6 +1573,7 @@ void build_network_ui() {
 }
 
 void network_loop_handler() {
+
     if (wifi_retry_at_ms != 0 && millis() >= wifi_retry_at_ms) {
         wifi_retry_at_ms = 0;
         if (xSemaphoreTakeRecursive(lvgl_mutex, portMAX_DELAY)) {
@@ -1607,11 +1637,16 @@ void network_loop_handler() {
                         snprintf(buf, sizeof(buf), "%s (%d dBm) %s", scanned_nets[unique_count].ssid, WiFi.RSSI(i), scanned_nets[unique_count].is_open ? "[ABIERTA]" : "[SEGURA]");
                         
                         lv_obj_t * btn = lv_list_add_btn(list_wifi, LV_SYMBOL_WIFI, buf);
-                        lv_obj_set_style_bg_color(btn, lv_color_hex(0x111111), LV_PART_MAIN);
-                        lv_obj_set_style_text_color(btn, lv_color_hex(0xFFFFFF), LV_PART_MAIN);
-                        
+                        lv_obj_set_style_bg_color(btn, lv_color_hex(0x161D19), LV_PART_MAIN);
+                        lv_obj_set_style_bg_opa(btn, 255, LV_PART_MAIN);
+                        lv_obj_set_style_border_color(btn, lv_color_hex(0x2B4235), LV_PART_MAIN);
+                        lv_obj_set_style_border_width(btn, 1, LV_PART_MAIN);
+                        lv_obj_set_style_border_side(btn, LV_BORDER_SIDE_FULL, LV_PART_MAIN);
+                        lv_obj_set_style_radius(btn, 14, LV_PART_MAIN);
+                        lv_obj_set_style_text_color(btn, lv_color_hex(0xEBFFE4), LV_PART_MAIN);
                         lv_obj_set_style_pad_top(btn, 18, LV_PART_MAIN);
                         lv_obj_set_style_pad_bottom(btn, 18, LV_PART_MAIN);
+                        lv_obj_set_style_pad_hor(btn, 14, LV_PART_MAIN);
                         
                         lv_obj_add_event_cb(btn, [](lv_event_t * e){
                             int idx = (int)(uintptr_t)lv_event_get_user_data(e);
@@ -1653,6 +1688,7 @@ void network_loop_handler() {
                         
                         unique_count++;
                     }
+                    ui_attach_wear_scroll(list_wifi);
                 }
                 xSemaphoreGiveRecursive(lvgl_mutex);
             }
